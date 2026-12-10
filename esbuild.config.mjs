@@ -48,6 +48,9 @@ const ctx = await esbuild.context({
 		'@lezer/lr',
 		...nodeBuiltins],
 	format: 'cjs',
+	// Obsidian's renderer cannot resolve Node built-ins through a native import(),
+	// so emit require() for the platform-guarded dynamic imports.
+	supported: { 'dynamic-import': false },
 	target: 'es2018',
 	charset: 'utf8',
 	logLevel: "info",
