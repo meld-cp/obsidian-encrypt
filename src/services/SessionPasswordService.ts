@@ -1,6 +1,5 @@
-import { DataAdapter, Notice, TFile } from "obsidian";
+import { type SecretStorage, DataAdapter, FileSystemAdapter, Platform, Notice, TFile } from "obsidian";
 import { MemoryCache } from "./MemoryCache.ts";
-import { Utils } from "./Utils.ts";
 
 export type PasswordAndHint = {
 	password: string;
@@ -24,11 +23,23 @@ export class SessionPasswordService{
 	public static LevelParentPath = 'parentPath';
 	public static LevelVault = 'vault';
 	public static LevelExternalFile = 'externalFile';
+	public static LevelKeychain = 'keychain';
+	public static readonly keychainSettingsExplanation = 'The selected secret supplies the default password for encryption and decryption. Changing it does not update existing encrypted content. Changing a note or block’s password does not update the secret.';
+	public static readonly keychainPasswordChangeExplanation = 'This change affects only this note or inline block. Your Keychain secret and other encrypted content stay unchanged.';
+	private static secretStorage: Pick<SecretStorage, 'getSecret'> | undefined;
+	private static secretId = '';
+
+	public static setKeychain(secretId: string, storage?: Pick<SecretStorage, 'getSecret'>) {
+		this.secretId = secretId;
+		this.secretStorage = storage;
+		this.clear();
+	}
 	private static allLevels = [
 		SessionPasswordService.LevelFilename,
 		SessionPasswordService.LevelParentPath,
 		SessionPasswordService.LevelVault,
-		SessionPasswordService.LevelExternalFile
+		SessionPasswordService.LevelExternalFile,
+		SessionPasswordService.LevelKeychain
 	];
 	private static level = SessionPasswordService.LevelVault;
 
@@ -67,8 +78,9 @@ export class SessionPasswordService{
 		if ( SessionPasswordService.level == level ){
 			return;
 		}
-		if ( SessionPasswordService.allLevels.contains(level) ){
+		if ( SessionPasswordService.allLevels.includes(level) ){
 			SessionPasswordService.level = level;
+			this.clear();
 			return;
 		}
 		SessionPasswordService.level = SessionPasswordService.LevelFilename;
@@ -88,25 +100,11 @@ export class SessionPasswordService{
 	}
 
 	public static putByFile( pw: PasswordAndHint, file:TFile ): void {
-		if (!SessionPasswordService.isActive){
-			return;
-		}
-
-		const key = SessionPasswordService.getFileCacheKey( file );
-		this.putByKey( key, pw );
-
-		SessionPasswordService.updateExpiryTime();
+		this.putByPath(pw, file.path);
 	}
 
 	public static async getByFile( file:TFile  ) : Promise<PasswordAndHint> {
-		if (!SessionPasswordService.isActive){
-			return SessionPasswordService.blankPasswordAndHint;
-		}
-		this.clearIfExpired();
-		SessionPasswordService.updateExpiryTime();
-
-		const key = SessionPasswordService.getFileCacheKey( file );
-		return await this.getByKeyAsync( key, SessionPasswordService.blankPasswordAndHint );
+		return await this.getByPathAsync(file.path);
 	}
 
 	public static putByPath( pw: PasswordAndHint, path:string ): void {
@@ -160,24 +158,6 @@ export class SessionPasswordService{
 		return path;
 	}
 
-	private static getFileCacheKey( file : TFile ) : string {
-		
-		if (
-			SessionPasswordService.level ==  SessionPasswordService.LevelExternalFile
-			|| SessionPasswordService.level == SessionPasswordService.LevelVault
-		){
-			return '$' + SessionPasswordService.level;
-		}
-
-		if (SessionPasswordService.level == SessionPasswordService.LevelParentPath){
-			return file.parent!.path;
-		}
-
-		const fileExExt = Utils.getFilePathExcludingExtension( file );
-		return fileExExt;
-
-	}
-
 	private static clearIfExpired() : void{
 		if ( SessionPasswordService.expiryTime == null ){
 			return;
@@ -189,7 +169,7 @@ export class SessionPasswordService{
 	}
 
 	public static clearForFile( file: TFile ) : void {
-		const key = SessionPasswordService.getFileCacheKey( file );
+		const key = SessionPasswordService.getPathCacheKey( file.path );
 		this.cache.removeKey( key );
 	}
 
@@ -200,19 +180,26 @@ export class SessionPasswordService{
 	}
 
 	private static putByKey( key: string, pw: PasswordAndHint ) : void {
-		if (SessionPasswordService.level == SessionPasswordService.LevelExternalFile){
-			// not supported
+		if (SessionPasswordService.level == SessionPasswordService.LevelExternalFile || SessionPasswordService.level == SessionPasswordService.LevelKeychain){
+			// Providers are read-only; manual passwords must not replace shared secrets.
 			return;
 		}
 		this.cache.put( key, pw );
 	}
 
 	private static getByKey( key: string, defaultValue: PasswordAndHint ): PasswordAndHint {
-		console.debug( 'SessionPasswordService.getByKey', { 'level': SessionPasswordService.level, key, defaultValue } );
 		return this.cache.get( key, defaultValue );
 	}
 
 	public static async getByKeyAsync( key: string, defaultValue: PasswordAndHint ): Promise<PasswordAndHint> {
+		if (this.level === this.LevelKeychain) {
+			try {
+				const password = this.secretId ? this.secretStorage?.getSecret(this.secretId) : null;
+				return password ? { password, hint: '' } : defaultValue;
+			} catch {
+				return defaultValue;
+			}
+		}
 		if ( SessionPasswordService.level == SessionPasswordService.LevelExternalFile ){
 			// get from external file, return contents of first path that exists
 	
@@ -239,9 +226,10 @@ export class SessionPasswordService{
 			return false;
 		}
 		try {
-			const _ = await this.fetchFileContents(vaultRelativePath);
+			await this.fetchFileContents(vaultRelativePath);
 			return true;
 		} catch (err) {
+			console.error(err, {vaultRelativePath});
 			return false;
 		}
 	}
@@ -250,9 +238,16 @@ export class SessionPasswordService{
 		if (SessionPasswordService.vaultFileAdapter == null){
 			throw new Error('SessionPasswordService.vaultFileAdapter == null');
 		}
-		const resUrl = SessionPasswordService.vaultFileAdapter.getResourcePath( vaultRelativePath );
-		const res = await fetch ( resUrl  );
-		const contents = await res.text();
+		const adapter = SessionPasswordService.vaultFileAdapter;
+		let contents: string;
+		if (Platform.isDesktop && Platform.isDesktopApp && adapter instanceof FileSystemAdapter) {
+			// Desktop filesystem paths may be absolute or relative to the vault, including ../.
+			const [{ readFile }, path] = await Promise.all([import('node:fs/promises'), import('node:path')]);
+			contents = await readFile(path.resolve(adapter.getBasePath(), vaultRelativePath), 'utf8');
+		} else {
+			// Keep parent segments intact: mobile adapters decide which paths are accessible.
+			contents = await adapter.read(vaultRelativePath);
+		}
 		if (contents.length == 0){
 			throw new Error('File contents empty');
 		}

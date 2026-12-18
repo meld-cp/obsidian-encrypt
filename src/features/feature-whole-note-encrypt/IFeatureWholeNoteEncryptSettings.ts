@@ -1,2 +1,1 @@
-export interface IFeatureWholeNoteEncryptSettings {
-}
+export type IFeatureWholeNoteEncryptSettings = Record<string, never>;

@@ -1,14 +1,16 @@
-import { App, Component, Modal, Notice, Setting, TextAreaComponent, MarkdownRenderer } from 'obsidian';
+import { App, Component, MarkdownRenderer, Modal, Notice, Setting, TextAreaComponent } from 'obsidian';
 
 export default class DecryptModal extends Modal {
 	text: string;
 	decryptInPlace = false;
 	save = false;
-	
+
 	canDecryptInPlace = true;
-	isPreviewMode = true; // Show preview by default
+	readOnly = false;
+	isPreviewMode = true;
 	private cTextArea: TextAreaComponent | undefined;
 	private contentContainer: HTMLElement | undefined;
+	private markdownComponent: Component | undefined;
 
 	constructor(
 		app: App,
@@ -26,77 +28,79 @@ export default class DecryptModal extends Modal {
 		contentEl.empty();
 		contentEl.classList.add('meld-encrypt-decrypt-modal');
 
-		// Create a toggle for preview/edit mode
-		const modeToggleSetting = new Setting(contentEl)
-			.setName('Display Mode')
-			.addToggle(toggle => {
-				toggle
-					.setValue(this.isPreviewMode)
-					.onChange(value => {
-						this.isPreviewMode = value;
-						this.refreshContent();
-					});
-				toggle.toggleEl.setAttribute('aria-label', 'Toggle between preview and edit mode');
-			});
-		modeToggleSetting.nameEl.style.marginBottom = '0.5em';
+		if (!this.readOnly) {
+			const modeToggleSetting = new Setting(contentEl)
+				.setName('Display Mode')
+				.addToggle(toggle => {
+					toggle
+						.setValue(this.isPreviewMode)
+						.onChange(value => {
+							this.isPreviewMode = value;
+							this.refreshContent();
+						});
+					toggle.toggleEl.setAttribute('aria-label', 'Toggle between preview and edit mode');
+				});
+			modeToggleSetting.nameEl.style.marginBottom = '0.5em';
+		}
 
-		// Container for preview or edit content
 		this.contentContainer = document.createElement('div');
 		this.contentContainer.style.marginTop = '1em';
 		contentEl.appendChild(this.contentContainer);
-
 		this.refreshContent();
 
 		const sActions = new Setting(contentEl);
 
-		sActions
-			.addButton(cb => {
-				cb
-					.setButtonText('Save')
-					.onClick( evt =>{
-						this.save = true;
-						if (this.cTextArea) {
-							this.text = this.cTextArea.getValue();
-						}
-						this.close();
-					});
-			});
-
-		sActions
-			.addButton( cb =>{
-				cb
-					.setButtonText('Copy')
-					.onClick( evt =>{
-						navigator.clipboard.writeText( this.text );
-						new Notice('Copied!');
-					})
-				;
-			})
-		;
-		if (this.canDecryptInPlace){
-			sActions.addButton( cb =>{
-				cb.setWarning()
-				.setButtonText('Decrypt in-place')
-				.onClick( evt =>{
-					this.decryptInPlace = true;
-					if (this.cTextArea) {
-						this.text = this.cTextArea.getValue();
-					}
+		if (!this.readOnly) {
+			sActions.addButton(cb => {
+				cb.setButtonText('Save').onClick(() => {
+					this.captureEditorText();
+					this.save = true;
 					this.close();
 				});
 			});
 		}
+
+		sActions.addButton(cb => {
+			cb.setButtonText('Copy').onClick(async () => {
+				this.captureEditorText();
+				await navigator.clipboard.writeText(this.text);
+				new Notice('Copied!');
+			});
+		});
+
+		if (!this.readOnly && this.canDecryptInPlace) {
+			sActions.addButton(cb => {
+				cb.setDestructive()
+					.setButtonText('Decrypt in-place')
+					.onClick(() => {
+						this.captureEditorText();
+						this.decryptInPlace = true;
+						this.close();
+					});
+			});
+		}
+	}
+
+	onClose() {
+		this.markdownComponent?.unload();
+		this.markdownComponent = undefined;
+		this.contentContainer?.empty();
+	}
+
+	private captureEditorText() {
+		if (this.cTextArea) {
+			this.text = this.cTextArea.getValue();
+		}
 	}
 
 	private refreshContent() {
-		if (!this.contentContainer) {
-			return;
-		}
-
+		if (!this.contentContainer) return;
+		this.markdownComponent?.unload();
+		this.markdownComponent = undefined;
+		this.cTextArea = undefined;
 		this.contentContainer.empty();
 
-		if (this.isPreviewMode) {
-			// Render markdown preview
+		if (this.isPreviewMode && !this.readOnly) {
 			const previewContainer = document.createElement('div');
 			previewContainer.classList.add('markdown-preview-view');
 			previewContainer.style.maxHeight = '400px';
@@ -106,26 +110,22 @@ export default class DecryptModal extends Modal {
 			previewContainer.style.padding = '8px';
 			this.contentContainer.appendChild(previewContainer);
 
-			// Use MarkdownRenderer to render the markdown content
-			const mdComponent = new Component();
-			MarkdownRenderer.renderMarkdown(this.text, previewContainer, '', mdComponent);
-		} else {
-			// Show edit mode with textarea
-			const setting = new Setting(this.contentContainer);
-			setting.addTextArea(cb => {
-				this.cTextArea = cb;
-				cb.setValue(this.text);
-				cb.inputEl.setSelectionRange(0, 0);
-				cb.inputEl.rows = 10;
-				cb.inputEl.focus();
-				cb.onChange(value => {
-					this.text = value;
-					// Real-time update preview if we switch back to preview mode
-					// This ensures we're always working with the latest text
-				});
-			});
-			setting.settingEl.querySelector('.setting-item-info')?.remove();
+			this.markdownComponent = new Component();
+			void MarkdownRenderer.renderMarkdown(this.text, previewContainer, '', this.markdownComponent);
+			this.markdownComponent.load();
+			return;
 		}
-	}
 
+		const setting = new Setting(this.contentContainer);
+		setting.addTextArea(cb => {
+			this.cTextArea = cb;
+			cb.setValue(this.text);
+			cb.inputEl.readOnly = this.readOnly;
+			cb.inputEl.setSelectionRange(0, 0);
+			cb.inputEl.rows = 10;
+			cb.inputEl.focus();
+			cb.onChange(value => { this.text = value; });
+		});
+		setting.settingEl.querySelector('.setting-item-info')?.remove();
+	}
 }

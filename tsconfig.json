@@ -1,24 +1,23 @@
 {
   "compilerOptions": {
     "allowImportingTsExtensions": true,
-    "noEmit": true,  // Required when using allowImportingTsExtensions
-    "baseUrl": ".",
+    "noEmit": true,
     "inlineSourceMap": true,
     "inlineSources": true,
-    "module": "ESNext",
-    "target": "ES6",
+    "module": "node16",
+    "target": "ES2020",
     "allowJs": true,
     "noImplicitAny": true,
-    "moduleResolution": "node",
+    "moduleResolution": "node16",
     "importHelpers": true,
     "isolatedModules": true,
     "strictNullChecks": true,
+    "strictPropertyInitialization": false,
     "lib": [
       "DOM",
-      "ES5",
-      "ES6",
-      "ES7"
-    ]
+      "ES2020"
+    ],
+    "types": ["node"]
   },
   "include": [
     "**/*.ts"
