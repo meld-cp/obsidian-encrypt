@@ -14,14 +14,16 @@ const ui = vi.hoisted(() => ({
 	buttons: [] as { label: string; click(): unknown }[],
 	closed: 0,
 	closeResult: Promise.resolve() as Promise<unknown>,
+	startInEditMode: false,
 }));
 
 vi.mock('obsidian', () => {
 	class TextArea {
 		value = '';
-		inputEl = { readOnly: false, rows: 0, setSelectionRange() {} };
+		inputEl = { readOnly: false, rows: 0, setSelectionRange() {}, focus() {} };
 		setValue(value: string) { this.value = value; return this; }
 		getValue() { return this.value; }
+		onChange(_callback: (value: string) => void) { return this; }
 	}
 	class Button {
 		label = '';
@@ -30,20 +32,44 @@ vi.mock('obsidian', () => {
 		setDestructive() { return this; }
 		onClick(callback: () => unknown) { this.click = callback; return this; }
 	}
+	class Element {
+		style: Record<string, string> = {};
+		classList = { add() {} };
+		children: Element[] = [];
+		appendChild(child: Element) { this.children.push(child); return child; }
+		empty() { this.children = []; }
+	}
+	class Toggle {
+		toggleEl = { setAttribute() {} };
+		setValue(_value: boolean) { return this; }
+		onChange(_callback: (value: boolean) => void) { return this; }
+	}
+	(globalThis as unknown as { document: { createElement(tagName: string): HTMLElement } }).document = {
+		createElement: () => new Element() as unknown as HTMLElement,
+	};
 	return {
 		Notice: vi.fn(),
+		Component: class { load() {} unload() {} },
+		MarkdownRenderer: { renderMarkdown: vi.fn(async () => {}) },
 		MarkdownView: class {},
 		Modal: class {
-			contentEl = { empty() {}, classList: { add() {} } };
+			contentEl = new Element();
 			titleEl = { setText() {} };
 			onOpen() {}
 			onClose() {}
-			open() { ui.modal = this as unknown as DecryptModal; this.onOpen(); }
+			open() {
+				ui.modal = this as unknown as DecryptModal;
+				if (ui.startInEditMode && !ui.modal.readOnly) ui.modal.isPreviewMode = false;
+				this.onOpen();
+			}
 			close() { ui.closed++; ui.closeResult = Promise.resolve(this.onClose()); }
 		},
 		Setting: class {
 			settingEl = { querySelector: () => null };
+			nameEl = { style: {} as Record<string, string> };
 			constructor(_container: unknown) {}
+			setName(_name: string) { return this; }
+			addToggle(callback: (toggle: Toggle) => void) { callback(new Toggle()); return this; }
 			addTextArea(callback: (textarea: TextArea) => void) {
 				const textarea = new TextArea();
 				ui.textarea = textarea;
@@ -83,6 +109,7 @@ describe('decrypted text popup modes', () => {
 		ui.textarea = null;
 		ui.buttons = [];
 		ui.closed = 0;
+		ui.startInEditMode = false;
 		payload = '';
 		vi.stubGlobal('navigator', { clipboard: { writeText } });
 		const feature = new FeatureInplaceEncrypt();
@@ -128,6 +155,7 @@ describe('decrypted text popup modes', () => {
 	});
 
 	it.each([true, false])('preserves the hint and marker visibility when saving edits (visible: %s)', async visible => {
+		ui.startInEditMode = true;
 		encrypted.showInReadingView = visible;
 		await actions.decryptSelection(editor, encrypted, 'pw', start, end);
 
@@ -147,6 +175,7 @@ describe('decrypted text popup modes', () => {
 	});
 
 	it('reports an asynchronous encryption failure without replacing the original ciphertext', async () => {
+		ui.startInEditMode = true;
 		await actions.decryptSelection(editor, encrypted, 'pw', start, end);
 		const failure = new Error('encryption unavailable');
 		vi.spyOn(CryptoHelperFactory.BuildDefault(), 'encryptToBase64').mockRejectedValueOnce(failure);
@@ -161,6 +190,7 @@ describe('decrypted text popup modes', () => {
 	});
 
 	it('keeps decrypt-in-place available from the editor', async () => {
+		ui.startInEditMode = true;
 		await actions.decryptSelection(editor, encrypted, 'pw', start, end);
 		click('Decrypt in-place');
 		await ui.closeResult;
