@@ -44,7 +44,9 @@ vi.mock('obsidian', () => {
 		setValue(_value: boolean) { return this; }
 		onChange(_callback: (value: boolean) => void) { return this; }
 	}
-	(globalThis as typeof globalThis & { document: unknown }).document = { createElement: () => new Element() };
+	(globalThis as unknown as { document: { createElement(tagName: string): HTMLElement } }).document = {
+		createElement: () => new Element() as unknown as HTMLElement,
+	};
 	return {
 		Notice: vi.fn(),
 		Component: class { load() {} unload() {} },
