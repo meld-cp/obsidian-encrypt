@@ -165,3 +165,30 @@ describe('new encrypted note password handling', () => {
 		expect(openFile).not.toHaveBeenCalled();
 	});
 });
+
+it('indexes auto-lock before loading settings and persists only valid minutes', async () => {
+	const feature = new FeatureWholeNoteEncrypt();
+	const save = vi.fn(async () => {});
+	const definitions = feature.getSettingDefinitions(save) as import('obsidian').SettingDefinitionRender[];
+	expect(definitions.map(row => row.name)).toEqual(['Auto-lock encrypted notes', 'Auto-lock timeout']);
+	const options = { autoLock: false, autoLockMinutes: 5 };
+	Object.assign(feature, { settings: { featureWholeNoteEncrypt: options } });
+	let value = '';
+	const control = {
+		inputEl: new EventTarget(),
+		getValue: () => value,
+		setValue: (next: string) => { value = next; },
+	};
+	definitions[1].render({ addText: (fn: (text: typeof control) => void) => fn(control) } as any, {} as never);
+	expect(value).toBe('5');
+	for (const invalid of ['', '0', '-1', '1.2', 'invalid', '1441']) {
+		value = invalid;
+		control.inputEl.dispatchEvent(new Event('change'));
+		expect(value).toBe('5');
+	}
+	expect(save).not.toHaveBeenCalled();
+	value = '12';
+	control.inputEl.dispatchEvent(new Event('change'));
+	expect(options.autoLockMinutes).toBe(12);
+	expect(save).toHaveBeenCalledOnce();
+});

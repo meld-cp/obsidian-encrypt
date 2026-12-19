@@ -1,1 +1,4 @@
-export type IFeatureWholeNoteEncryptSettings = Record<string, never>;
+export interface IFeatureWholeNoteEncryptSettings {
+	autoLock?: boolean;
+	autoLockMinutes?: number;
+}
