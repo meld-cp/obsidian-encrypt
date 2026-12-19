@@ -4,7 +4,7 @@ import { Platform } from 'obsidian';
 import { AutoLockService } from '../../src/services/AutoLockService.ts';
 import type { EncryptedMarkdownView } from '../../src/features/feature-whole-note-encrypt/EncryptedMarkdownView.ts';
 
-vi.mock('obsidian', () => ({ Platform: { isDesktopApp: true, isMacOS: true } }));
+vi.mock('obsidian', () => ({ Platform: { isDesktop: true, isDesktopApp: true, isMacOS: true } }));
 let service: AutoLockService;
 let monitor: EventEmitter;
 beforeEach(() => {
@@ -18,6 +18,8 @@ beforeEach(() => {
 });
 afterEach(() => {
 	service.configure(false, 0);
+	Platform.isDesktop = true;
+	Platform.isDesktopApp = true;
 	vi.unstubAllGlobals();
 	vi.useRealTimers();
 });
@@ -77,8 +79,13 @@ it('applies timeout changes and removes timers and listeners when disabled', () 
 	expect(view.autoLockAndClose).toHaveBeenCalledOnce();
 });
 
-it.each(['visibilitychange', 'keydown'])('checks suspended time before %s without a desktop monitor', event => {
-	Platform.isDesktopApp = false;
+it.each([
+	{ isDesktop: false, isDesktopApp: false, event: 'visibilitychange' },
+	{ isDesktop: false, isDesktopApp: true, event: 'keydown' },
+	{ isDesktop: true, isDesktopApp: false, event: 'keydown' },
+])('uses the timer alone with desktop UI=$isDesktop and desktop app=$isDesktopApp', ({ isDesktop, isDesktopApp, event }) => {
+	Platform.isDesktop = isDesktop;
+	Platform.isDesktopApp = isDesktopApp;
 	service.configure(true, 1);
 	const view = openNote();
 	expect(monitor.listenerCount('lock-screen')).toBe(0);
@@ -86,5 +93,4 @@ it.each(['visibilitychange', 'keydown'])('checks suspended time before %s withou
 	if (event === 'keydown') view.interact(event);
 	else document.dispatchEvent(new Event(event));
 	expect(view.autoLockAndClose).toHaveBeenCalledOnce();
-	Platform.isDesktopApp = true;
 });

@@ -7,7 +7,7 @@ interface PowerMonitor {
 }
 
 function desktopMonitor(): PowerMonitor | undefined {
-	if (!Platform.isDesktopApp || !(Platform.isMacOS || Platform.isWin)) return;
+	if (!(Platform.isDesktop && Platform.isDesktopApp) || !(Platform.isMacOS || Platform.isWin)) return;
 	try {
 		// Electron is external to the bundle and unavailable on mobile.
 		const electron = (window as Window & { require: (id: string) => unknown }).require('electron') as { remote?: { powerMonitor?: PowerMonitor } };
