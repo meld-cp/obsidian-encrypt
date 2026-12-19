@@ -475,3 +475,84 @@ describe('navigation while unlocking', () => {
 		expect(navigate).not.toHaveBeenCalled();
 	});
 });
+
+describe('automatic locking of whole notes', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+		SessionPasswordService.clear();
+	});
+
+	function note() {
+		const file = { path: 'test.mdenc', basename: 'test', extension: 'mdenc' } as any;
+		const app = { workspace: { layoutReady: true }, vault: { read: vi.fn() } };
+		const view = new EncryptedMarkdownView({ detach: vi.fn(), app } as any);
+		view.file = file;
+		const retry = Object.assign(new EventTarget(), { remove: vi.fn() });
+		Object.assign(view, { containerEl: { createEl: vi.fn(() => retry) } });
+		Object.assign(view.contentEl, { hide: vi.fn() });
+		return { view, retry, app, file };
+	}
+
+	it('conceals immediately and flushes edits made during an existing write exactly once', async () => {
+		const { view, file } = note();
+		view.passwordAndHint = { password: 'pw', hint: '' };
+		SessionPasswordService.putByFile(view.passwordAndHint, file);
+		view.isSavingEnabled = true;
+		view.setViewData('first', false);
+		const saving = view.save();
+		MarkdownView.prototype.setViewData.call(view, 'latest edit', false);
+		view.autoLockAndClose();
+		view.autoLockAndClose();
+		expect(view.contentEl.hide).toHaveBeenCalledOnce();
+		expect(view.contentEl.inert).toBe(true);
+		expect(view.leaf.detach).not.toHaveBeenCalled();
+		await saving;
+		await vi.waitFor(() => expect(view.leaf.detach).toHaveBeenCalledOnce(), { timeout: 5000 });
+		const disk = (view as any).savedData;
+		expect(disk).not.toContain('latest edit');
+		expect(await FileDataHelper.decrypt(JsonFileEncoding.decode(disk), 'pw')).toBe('latest edit');
+		expect((await SessionPasswordService.getByFile(file)).password).toBe('');
+	});
+
+	it('keeps a failed write concealed and retries without discarding the draft', async () => {
+		const { view, retry } = note();
+		view.passwordAndHint = { password: 'pw', hint: '' };
+		view.isSavingEnabled = true;
+		view.setViewData('draft', false);
+		vi.spyOn(MarkdownView.prototype, 'save').mockRejectedValueOnce(new Error('disk full'));
+		view.autoLockAndClose();
+		await vi.waitFor(() => expect(view.containerEl.createEl).toHaveBeenCalled(), { timeout: 5000 });
+		expect(view.leaf.detach).not.toHaveBeenCalled();
+		expect(view.contentEl.inert).toBe(true);
+		retry.dispatchEvent(new Event('click'));
+		await vi.waitFor(() => expect(view.leaf.detach).toHaveBeenCalledOnce(), { timeout: 5000 });
+		expect(await FileDataHelper.decrypt(JsonFileEncoding.decode((view as any).savedData), 'pw')).toBe('draft');
+	});
+
+	it('invalidates an unlock that resolves after lock', async () => {
+		const { view, app, file } = note();
+		app.vault.read.mockResolvedValue(JSON.stringify({ version: '2.0', hint: '', encodedData: 'cipher' }));
+		vi.spyOn(SessionPasswordService, 'getByFile').mockResolvedValue({ password: 'pw', hint: '' });
+		let resolve!: (text: string) => void;
+		vi.spyOn(FileDataHelper, 'decrypt').mockReturnValue(new Promise(done => { resolve = done; }));
+		const loading = view.onLoadFile(file);
+		await vi.waitFor(() => expect(FileDataHelper.decrypt).toHaveBeenCalled());
+		view.autoLockAndClose();
+		resolve('late plaintext');
+		await loading;
+		expect(view.getViewData()).toBe('');
+		expect(view.passwordAndHint).toBeNull();
+	});
+
+	it.each(['keychain', 'externalFile'])('requires manual entry with %s enabled', async level => {
+		const { view, app, file } = note();
+		app.vault.read.mockResolvedValue(JSON.stringify({ version: '2.0', hint: '', encodedData: 'cipher' }));
+		vi.spyOn(SessionPasswordService, 'getLevel').mockReturnValue(level);
+		const get = vi.spyOn(SessionPasswordService, 'getByFile');
+		const prompt = vi.spyOn(PluginPasswordModal.prototype, 'open2Async').mockResolvedValue(null);
+		Object.assign(view, { autoLock: { enabled: true } });
+		await view.onLoadFile(file);
+		expect(get).not.toHaveBeenCalled();
+		expect(prompt).toHaveBeenCalledOnce();
+	});
+});

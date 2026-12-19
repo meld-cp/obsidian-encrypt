@@ -24,6 +24,25 @@ These controls can keep an icon hidden even if Obsidian's ribbon menu resets its
 visibility. When you turn an icon back on here, Obsidian's own ribbon visibility
 setting still applies; enable it in the ribbon menu too if necessary.
 
+## Auto-lock encrypted notes
+
+Turn on **Auto-lock encrypted notes** to close all open whole encrypted notes
+after **5 minutes** of inactivity. This option is off by default. Set
+**Auto-lock timeout** to a whole number from 1 to 1440 minutes. Typing, clicking,
+scrolling or swiping in any encrypted note resets the shared timer. Activity in
+ordinary notes does not reset it. Inline blocks are outside its scope.
+
+On macOS and Windows, a screen lock also triggers auto-lock when Obsidian
+exposes the system event. Switching apps does not trigger a lock. On mobile or
+when the event is unavailable, the timer still applies. If the app is suspended,
+it checks for an expired timer when it resumes.
+
+Auto-lock hides the editor before saving and closing. If saving fails, keep
+the tab open and use the retry button to save your edits. You will need to
+enter a password to reopen the note. While auto-lock is enabled, opening a
+whole encrypted note skips automatic password retrieval from Keychain and
+external files. Make sure you know the password before enabling this option.
+
 ## Password Settings
 
 | Setting | Description |

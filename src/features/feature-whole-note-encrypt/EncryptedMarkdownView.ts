@@ -4,10 +4,14 @@ import { PasswordAndHint, SessionPasswordService } from "../../services/SessionP
 import PluginPasswordModal from "../../PluginPasswordModal.ts";
 import { ENCRYPTED_FILE_EXTENSIONS } from "../../services/Constants.ts";
 import { getDecryptedMarkdownMetadata } from "../../services/DecryptedMarkdownMetadata.ts";
+import type { AutoLockService } from "../../services/AutoLockService.ts";
 
 export class EncryptedMarkdownView extends MarkdownView {
 
 	static VIEW_TYPE = 'meld-encrypted-view';
+	autoLock?: AutoLockService;
+	private autoLocked = false;
+	private passwordModal?: PluginPasswordModal;
 
 	passwordAndHint : PasswordAndHint | null = null;
 	encryptedData : FileData | null = null;
@@ -77,6 +81,7 @@ export class EncryptedMarkdownView extends MarkdownView {
 	}
 
 	override async onLoadFile(file: TFile): Promise<void> {
+		if (this.autoLocked) return;
 		this.isUnlocking = true;
 		this.pendingNavigation = null;
 		// Invalidate decrypts started for the previously loaded file.
@@ -98,7 +103,13 @@ export class EncryptedMarkdownView extends MarkdownView {
 			if (!isCurrentRequest()) return;
 			const encryptedData = JsonFileEncoding.decode( fileContents );
 
-			const cachedPasswordAndHint = await SessionPasswordService.getByFile( file );
+			const level = SessionPasswordService.getLevel();
+			const bypassProvider = this.autoLock?.enabled && (
+				level === SessionPasswordService.LevelKeychain || level === SessionPasswordService.LevelExternalFile
+			);
+			const cachedPasswordAndHint = bypassProvider || this.autoLock?.requiresPassword
+				? SessionPasswordService.blankPasswordAndHint
+				: await SessionPasswordService.getByFile( file );
 			if (!isCurrentRequest()) return;
 			let passwordAndHint: PasswordAndHint | null = { ...cachedPasswordAndHint, hint: encryptedData.hint };
 
@@ -111,13 +122,15 @@ export class EncryptedMarkdownView extends MarkdownView {
 			}
 			while( decryptedText == null ){
 				// prompt for password
-				passwordAndHint = await new PluginPasswordModal(
+				this.passwordModal = new PluginPasswordModal(
 					this.app,
 					`Decrypt "${file.basename}"`,
 					false,
 					false,
 					{ password: '', hint: encryptedData.hint }
-				).open2Async();
+				);
+				passwordAndHint = await this.passwordModal.open2Async();
+				this.passwordModal = undefined;
 				if (!isCurrentRequest()) return;
 
 				if ( passwordAndHint == null ) {
@@ -134,6 +147,7 @@ export class EncryptedMarkdownView extends MarkdownView {
 			}
 
 			if (passwordAndHint == null) return;
+			this.autoLock?.unlocked();
 			if (!isCurrentRequest()) return;
 			this.encryptedData = encryptedData;
 			this.passwordAndHint = passwordAndHint;
@@ -207,7 +221,7 @@ export class EncryptedMarkdownView extends MarkdownView {
 			SessionPasswordService.clearForFile( this.origFile );
 		}
 
-		if (this.passwordAndHint!=null){
+		if (!this.autoLocked && this.passwordAndHint!=null){
 			SessionPasswordService.putByFile( this.passwordAndHint, file );
 		}
 		await super.onRename(file);    
@@ -230,6 +244,7 @@ export class EncryptedMarkdownView extends MarkdownView {
 			return JsonFileEncoding.encode( data );
 		}
 		
+		if (this.autoLocked) return this.encryptedData ? JsonFileEncoding.encode(this.encryptedData) : '';
 		// not saving, so return the unencrypted view data
 		return this.getUnencryptedViewData();
 	}
@@ -241,6 +256,7 @@ export class EncryptedMarkdownView extends MarkdownView {
 	}
 
 	override setViewData(data: string, clear: boolean): void {
+		if (this.autoLocked) return;
 		// something is setting the view data, perhaps from reading from the
 		// file... or some other plugin is adding some markdown
 
@@ -294,6 +310,7 @@ export class EncryptedMarkdownView extends MarkdownView {
 	}
 
 	override async setState(state: unknown, result: ViewStateResult): Promise<void> {
+		if (this.autoLocked) return;
 		const position = this.isSavingEnabled && typeof state === 'object' && state !== null
 			&& 'mode' in state && (state.mode === 'source' || state.mode === 'preview') && state.mode !== this.getMode()
 			? {
@@ -307,6 +324,7 @@ export class EncryptedMarkdownView extends MarkdownView {
 		this.isSavingEnabled = false;
 		try{
 			await super.setState(state, result);
+			if (this.autoLocked) return;
 			super.setViewData(this.cachedUnencryptedData, false);
 			// Reinjecting plaintext reloads the document; restore the position through
 			// MarkdownView so each mode can apply its own cursor and scroll handling.
@@ -401,7 +419,7 @@ export class EncryptedMarkdownView extends MarkdownView {
 			if (newPasswordAndHint){
 				// Commit before releasing the save lock so subsequent saves use the new key.
 				this.passwordAndHint = newPasswordAndHint;
-				SessionPasswordService.putByFile(newPasswordAndHint, file);
+				if (!this.autoLocked) SessionPasswordService.putByFile(newPasswordAndHint, file);
 			}
 			this.dataWasChangedSinceLastSave = this.getUnencryptedViewData() !== unencryptedDataToSave;
 
@@ -413,7 +431,44 @@ export class EncryptedMarkdownView extends MarkdownView {
 		
 	}
 
+	autoLockAndClose() {
+		if (this.autoLocked) return;
+		this.autoLocked = true;
+		this.contentEl.inert = true;
+		this.contentEl.hide();
+		++this.viewDataRequest;
+		this.passwordModal?.close();
+		if (this.file) SessionPasswordService.clearForFile(this.file);
+		void this.finishAutoLock();
+	}
+
+	private async finishAutoLock() {
+		try {
+			while (this.isSavingInProgress) await this.saveInProgress;
+			if (this.passwordAndHint && !this.isUnlocking) {
+				// save() can return early during a mode switch or another write.
+				if (!this.isSavingEnabled) throw new Error('View is still changing state');
+				await this.save();
+				if (this.dataWasChangedSinceLastSave || this.getUnencryptedViewData() !== this.cachedUnencryptedData) {
+					throw new Error('Pending changes');
+				}
+			}
+			this.isSavingEnabled = false;
+			this.leaf.detach();
+			this.passwordAndHint = null;
+			this.cachedUnencryptedData = '';
+		} catch {
+			// Keep the editor and its unsaved changes hidden until the write succeeds.
+			const retry = this.containerEl.createEl('button', { text: 'Locked. Save failed. Retry saving before closing.' });
+			retry.addEventListener('click', () => {
+				retry.remove();
+				void this.finishAutoLock();
+			}, { once: true });
+		}
+	}
+
 	lockAndClose() {
+		if (this.autoLocked) return;
 		this.detachSafely();
 		if ( this.file != null ){
 			SessionPasswordService.clearForFile( this.file );
@@ -421,7 +476,7 @@ export class EncryptedMarkdownView extends MarkdownView {
 	}
 
 	async changePassword(): Promise<void> {
-		if (this.isChangingPassword) return;
+		if (this.isChangingPassword || this.autoLocked) return;
 		if (this.file == null){
 			console.debug('Unable to change password beacuse there is no file loaded in the view yet');
 			return;
@@ -439,11 +494,13 @@ export class EncryptedMarkdownView extends MarkdownView {
 				SessionPasswordService.getLevel() === SessionPasswordService.LevelKeychain
 					? SessionPasswordService.keychainPasswordChangeExplanation : undefined
 			);
+			if (this.autoLocked) return;
+			this.passwordModal = pwm;
 			const newPwh = await pwm.openAsync();
 
 			while (this.isSavingInProgress) await this.saveInProgress;
 			if (
-				this.file !== file || !this.isSavingEnabled || this.passwordAndHint == null
+				this.autoLocked || this.file !== file || !this.isSavingEnabled || this.passwordAndHint == null
 				|| !ENCRYPTED_FILE_EXTENSIONS.includes(file.extension)
 			){
 				throw new Error('The note is no longer available for changing its password');
@@ -457,6 +514,7 @@ export class EncryptedMarkdownView extends MarkdownView {
 		} catch {
 			new Notice( 'Password wasn\'t changed' );
 		} finally {
+			this.passwordModal = undefined;
 			this.isChangingPassword = false;
 		}
 	}

@@ -8,6 +8,11 @@ import PluginPasswordModal from "../../PluginPasswordModal.ts";
 import { PasswordAndHint, SessionPasswordService } from "../../services/SessionPasswordService.ts";
 import { FileDataHelper, JsonFileEncoding } from "../../services/FileDataHelper.ts";
 import { ENCRYPTED_FILE_EXTENSIONS, ENCRYPTED_FILE_EXTENSION_DEFAULT } from "../../services/Constants.ts";
+import { AutoLockService } from "../../services/AutoLockService.ts";
+
+function validMinutes(value: unknown): value is number {
+	return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 1440;
+}
 
 export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeature {
 
@@ -15,12 +20,16 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 
 	private statusIndicator: HTMLElement;
 
-	private settings?: IMeldEncryptPluginSettings;
+	private settings: IMeldEncryptPluginSettings;
+	private autoLock = new AutoLockService();
 
-	async onload( plugin: MeldEncrypt, settings?: IMeldEncryptPluginSettings ) {
+	async onload( plugin: MeldEncrypt, settings: IMeldEncryptPluginSettings ) {
 		this.settings = settings;
 		this.plugin = plugin;
-		//this.settings = settings.featureWholeNoteEncrypt;
+		const options = settings.featureWholeNoteEncrypt;
+		options.autoLock = options.autoLock === true;
+		if (!validMinutes(options.autoLockMinutes)) options.autoLockMinutes = 5;
+		this.autoLock.configure(options.autoLock, options.autoLockMinutes);
 		
 		this.plugin.addRibbonIcon( 'file-lock-2', 'New encrypted note', async (ev)=>{
 			await this.processCreateNewEncryptedNoteCommand( this.getDefaultFileFolder() );
@@ -91,7 +100,12 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 
 
 		// register view
-		this.plugin.registerView( EncryptedMarkdownView.VIEW_TYPE, (leaf) => new EncryptedMarkdownView(leaf) );
+		this.plugin.registerView( EncryptedMarkdownView.VIEW_TYPE, (leaf) => {
+			const view = new EncryptedMarkdownView(leaf);
+			view.autoLock = this.autoLock;
+			this.autoLock.track(view);
+			return view;
+		});
 		this.plugin.registerExtensions( ENCRYPTED_FILE_EXTENSIONS, EncryptedMarkdownView.VIEW_TYPE );
 
 		// show status indicator for encrypted files, hide for others
@@ -207,8 +221,44 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 
 	}
 
-	onunload() {}
+	onunload() { this.autoLock.configure(false, 0); }
 
-	getSettingDefinitions(): import("obsidian").SettingDefinitionItem[] { return []; }
+	getSettingDefinitions(save: () => Promise<void>): import("obsidian").SettingDefinitionItem[] {
+		// Obsidian indexes these definitions before the feature loads. Read settings at render time.
+		return [
+			{
+				name: 'Auto-lock encrypted notes',
+				desc: 'Lock all open encrypted notes after inactivity or a detected screen lock (supported desktops only). Keychain and external file passwords will not open notes automatically.',
+				render: row => {
+					const options = this.settings.featureWholeNoteEncrypt;
+					row.addToggle(toggle => toggle.setValue(!!options.autoLock).onChange(async enabled => {
+						options.autoLock = enabled;
+						this.autoLock.configure(enabled, options.autoLockMinutes ?? 5);
+						await save();
+					}));
+				},
+			},
+			{
+				name: 'Auto-lock timeout',
+				desc: 'Minutes without activity in an encrypted note (1–1440). Default: 5.',
+				render: row => { row.addText(text => {
+					const options = this.settings.featureWholeNoteEncrypt;
+					text.inputEl.inputMode = 'numeric';
+					text.setValue(String(options.autoLockMinutes ?? 5));
+					text.inputEl.addEventListener('change', () => {
+						const value = Number(text.getValue());
+						if (!validMinutes(value)) {
+							new Notice('Enter a whole number of minutes from 1 to 1440.');
+							text.setValue(String(options.autoLockMinutes ?? 5));
+							return;
+						}
+						options.autoLockMinutes = value;
+						this.autoLock.configure(!!options.autoLock, value);
+						void save().catch(() => new Notice('Could not save the auto-lock timeout. Check vault permissions.'));
+					});
+				}); },
+			},
+		];
+	}
 
 }
