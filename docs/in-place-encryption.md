@@ -82,8 +82,9 @@ While editing, move the cursor onto it to see the full encrypted text.
 In the editor's decrypted-text dialog, **Save** re-encrypts your edits using the
 same password, hint, and reading-view marker visibility. Legacy inline blocks
 are upgraded to the current encryption format when saved this way.
-**Change password** saves with a new password and hint. It only changes this encrypted
-text, not other text that uses the same password.
+**Change password** re-encrypts the last saved text with a new password and hint, and keeps
+the dialog open. Edits in the dialog stay there until you save them. It only changes this
+encrypted text, not other text that uses the same password.
 **Decrypt in-place** asks for confirmation, then replaces the block with plaintext in the note.
 
 In the password dialog, Enter moves through the password, confirmation, and

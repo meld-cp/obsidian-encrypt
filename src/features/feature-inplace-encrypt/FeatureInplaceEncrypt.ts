@@ -7,7 +7,7 @@ import { IFeatureInplaceEncryptSettings, MarkerStyle } from "./IFeatureInplaceEn
 import PasswordModal from "./PasswordModal.ts";
 import PluginPasswordModal from '../../PluginPasswordModal.ts';
 import { UiHelper } from "../../services/UiHelper.ts";
-import { SessionPasswordService } from "../../services/SessionPasswordService.ts";
+import { PasswordAndHint, SessionPasswordService } from "../../services/SessionPasswordService.ts";
 import { CryptoHelperFactory } from "../../services/CryptoHelperFactory.ts";
 import { Decryptable } from "./Decryptable.ts";
 import { EncryptFence, findEncryptFences, getFenceStart } from './EncryptFences.ts';
@@ -18,6 +18,9 @@ import { FeatureInplaceTextAnalysis } from "./featureInplaceTextAnalysis.ts";
 import { ENCRYPTED_ICON, MELD_ENCRYPT_FENCE_LANG, MELD_ENCRYPT_FENCE_LANG_LEGACY, _HINT, _LABEL, _PREFIXES, _PREFIX_ENCODE_DEFAULT, _PREFIX_ENCODE_DEFAULT_VISIBLE, _SUFFIXES, _SUFFIX_NO_COMMENT, _SUFFIX_WITH_COMMENT } from "./FeatureInplaceConstants.ts";
 
 type EditorCipherContext = { editor: Editor; innerStart: EditorPosition; innerEnd: EditorPosition };
+
+/** Encrypted text whose decrypted text is open in the popup. `editorContext` is null when the note is not being edited. */
+type OpenCipher = { decryptable: Decryptable; password: string; editorContext: EditorCipherContext | null; cipherLine?: string };
 
 enum EncryptOrDecryptMode{
 	Encrypt = 'encrypt',
@@ -546,7 +549,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		path: string,
 		decryptable: Decryptable,
 		cipherLine?: string
-	): Promise<{ file: TFile; start: number; end: number } | null> {
+	): Promise<{ file: TFile; full: string; start: number; end: number } | null> {
 		const af = this.plugin.app.vault.getAbstractFileByPath(path);
 		if (!(af instanceof TFile)) {
 			return null;
@@ -557,104 +560,115 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			return null;
 		}
 		const span = this.resolveDecryptFenceReplaceOffsets(full, inner.lo, inner.hi);
-		return { file: af, start: span.start, end: span.end };
+		return { file: af, full, start: span.start, end: span.end };
+	}
+
+	/** Put text in the place of the encrypted text, in the open editor or else on disk. Returns false if it wasn't found. */
+	private async replaceCipher(path: string | null, cipher: OpenCipher, text: string, isEncrypted: boolean): Promise<boolean> {
+		const getInsertion = (full: string, start: number, end: number) => isEncrypted
+			? this.wrapSelectionEncryptedBlock(text, full, start, end)
+			: text + this.getTrailingLineBreak(full, start, end);
+
+		if (cipher.editorContext != null) {
+			const { editor, innerStart, innerEnd } = cipher.editorContext;
+			const range = this.expandMeldEncryptedFenceIfAny(editor, innerStart, innerEnd);
+			const start = editor.posToOffset(range.start);
+			const insertion = getInsertion(editor.getValue(), start, editor.posToOffset(range.end));
+			editor.setSelection(range.start, range.end);
+			editor.replaceSelection(insertion);
+			const newStart = start + insertion.indexOf(text);
+			cipher.editorContext = {
+				editor,
+				innerStart: editor.offsetToPos(newStart),
+				innerEnd: editor.offsetToPos(newStart + text.length),
+			};
+			return true;
+		}
+
+		// Look it up again each time, because the note can change while the popup is open
+		const range = path == null ? null : await this.resolveVaultDecryptReplaceRange(path, cipher.decryptable, cipher.cipherLine);
+		if (range == null) {
+			new Notice('Could not update the note (cipher text not found on disk).');
+			return false;
+		}
+		const { file, full, start, end } = range;
+		await this.plugin.app.vault.modify(file, full.slice(0, start) + getInsertion(full, start, end) + full.slice(end));
+		return true;
+	}
+
+	/** Encrypt text and put it in the place of the encrypted text. */
+	private async reencryptCipher(
+		path: string | null,
+		cipher: OpenCipher,
+		text: string,
+		label: string | undefined,
+		{ password, hint }: PasswordAndHint
+	): Promise<boolean> {
+		const markerError = getInlineHintError(hint) ?? getInlineLabelError(label);
+		if (markerError) {
+			new Notice(markerError);
+			return false;
+		}
+		const { showInReadingView } = cipher.decryptable;
+		const base64CipherText = await CryptoHelperFactory.BuildDefault().encryptToBase64(text, password);
+		const encodedText = this.encodeEncryption(base64CipherText, hint, showInReadingView, label);
+		if (!await this.replaceCipher(path, cipher, encodedText, true)) {
+			return false;
+		}
+		cipher.decryptable = { ...cipher.decryptable, base64CipherText, hint, label };
+		cipher.password = password;
+		cipher.cipherLine = undefined;
+		return true;
 	}
 
 	/** Same Decrypt modal as the editor command (Save / Copy / Decrypt in-place); prefers live editor, else vault. */
-	private async presentDecryptModal(
-		path: string | null,
-		decryptable: Decryptable,
-		password: string,
-		decryptedText: string,
-		editorApply: EditorCipherContext | null,
-		vaultApply: { file: TFile; start: number; end: number } | null
-	): Promise<boolean> {
+	private async presentDecryptModal(path: string | null, decryptedText: string, cipher: OpenCipher): Promise<boolean> {
 		return new Promise<boolean>((resolve) => {
-			const decryptModal = new DecryptModal(this.plugin.app, '🔓', decryptedText, decryptable.label);
-			decryptModal.askNewPassword = () => new PluginPasswordModal(
-				this.plugin.app,
-				'Change password',
-				/*isEncrypting*/ true,
-				/*confirmPassword*/ true,
-				{ password, hint: decryptable.hint ?? '' },
-				SessionPasswordService.getLevel() === SessionPasswordService.LevelKeychain
-					? SessionPasswordService.keychainPasswordChangeExplanation : undefined,
-				getInlineHintError
-			).openAsync().catch(() => null);
+			const decryptModal = new DecryptModal(this.plugin.app, '🔓', decryptedText, cipher.decryptable.label);
+			let passwordChange = Promise.resolve();
+
+			const applyNewPassword = async (newPassword: PasswordAndHint): Promise<void> => {
+				try {
+					// The text and label as last saved. Edits in the popup are only written by its Save button.
+					if (await this.reencryptCipher(path, cipher, decryptedText, cipher.decryptable.label, newPassword)) {
+						if (path != null) SessionPasswordService.putByPath(newPassword, path);
+						new Notice('Password changed');
+					}
+				} catch (error) {
+					console.error('Failed to change password', error);
+					new Notice('Password wasn\'t changed');
+				}
+			};
+			decryptModal.changePassword = async () => {
+				const newPassword = await new PluginPasswordModal(
+					this.plugin.app,
+					'Change password',
+					/*isEncrypting*/ true,
+					/*confirmPassword*/ true,
+					{ password: cipher.password, hint: cipher.decryptable.hint ?? '' },
+					SessionPasswordService.getLevel() === SessionPasswordService.LevelKeychain
+						? SessionPasswordService.keychainPasswordChangeExplanation : undefined,
+					getInlineHintError,
+					'Confirm'
+				).openAsync().catch(() => null);
+				if (newPassword == null) return;
+				passwordChange = applyNewPassword(newPassword);
+				await passwordChange;
+			};
+
 			const applyResult = async (): Promise<void> => {
 				if (!decryptModal.decryptInPlace && !decryptModal.save) {
 					return;
 				}
-				const newPassword = decryptModal.newPassword;
-				const savePassword = newPassword?.password ?? password;
-				const saveHint = newPassword?.hint ?? decryptable.hint;
-				const applyEditor = async (): Promise<boolean> => {
-					if (editorApply == null) {
-						return false;
-					}
-					if (!decryptModal.decryptInPlace && !decryptModal.save) {
-						return false;
-					}
-					const replaceRange = this.expandMeldEncryptedFenceIfAny(
-						editorApply.editor,
-						editorApply.innerStart,
-						editorApply.innerEnd
-					);
-					editorApply.editor.focus();
-					if (decryptModal.decryptInPlace) {
-						const lineBreak = this.getTrailingLineBreak(
-							editorApply.editor.getValue(),
-							editorApply.editor.posToOffset(replaceRange.start),
-							editorApply.editor.posToOffset(replaceRange.end)
-						);
-						editorApply.editor.setSelection(replaceRange.start, replaceRange.end);
-						editorApply.editor.replaceSelection(decryptModal.text + lineBreak);
-					} else if (decryptModal.save) {
-						await this.encryptSelection(
-							editorApply.editor,
-							{ text: decryptModal.text, hint: saveHint, label: decryptModal.label },
-							savePassword,
-							replaceRange.start,
-							replaceRange.end,
-							decryptable.showInReadingView
-						);
-					}
-					return true;
-				};
-				const applyVault = async (): Promise<boolean> => {
-					if (vaultApply == null) {
-						return false;
-					}
-					const full = await this.plugin.app.vault.read(vaultApply.file);
-					let insertion: string;
-					if (decryptModal.decryptInPlace) {
-						insertion = decryptModal.text + this.getTrailingLineBreak(full, vaultApply.start, vaultApply.end);
-					} else {
-						const crypto = CryptoHelperFactory.BuildDefault();
-						const encodedText = this.encodeEncryption(
-							await crypto.encryptToBase64(decryptModal.text, savePassword),
-							saveHint ?? '',
-							decryptable.showInReadingView,
-							decryptModal.label
-						);
-						insertion = this.wrapSelectionEncryptedBlock(encodedText, full, vaultApply.start, vaultApply.end);
-					}
-					const newContent =
-						full.slice(0, vaultApply.start) + insertion + full.slice(vaultApply.end);
-					await this.plugin.app.vault.modify(vaultApply.file, newContent);
-					return true;
-				};
-				const usedEditor = await applyEditor();
-				if (!usedEditor) {
-					const usedVault = await applyVault();
-					if (!usedVault) {
-						new Notice('Could not update the note (cipher text not found on disk).');
-						return;
-					}
-				}
-				if (newPassword) {
-					if (path != null) SessionPasswordService.putByPath(newPassword, path);
-					new Notice('Password changed');
+				await passwordChange;
+				cipher.editorContext?.editor.focus();
+				if (decryptModal.decryptInPlace) {
+					await this.replaceCipher(path, cipher, decryptModal.text, false);
+				} else {
+					await this.reencryptCipher(path, cipher, decryptModal.text, decryptModal.label, {
+						password: cipher.password,
+						hint: cipher.decryptable.hint ?? '',
+					});
 				}
 			};
 			decryptModal.onClose = () => this.runModalAction(async () => {
@@ -677,15 +691,11 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		decryptedText: string
 	): Promise<boolean> {
 		const active = this.plugin.app.workspace.getActiveFile();
-		const vaultApply =
-			active != null
-				? await this.resolveVaultDecryptReplaceRange(active.path, decryptable, undefined)
-				: null;
-		return this.presentDecryptModal(active?.path ?? null, decryptable, password, decryptedText, {
-			editor,
-			innerStart: selectionStart,
-			innerEnd: selectionEnd,
-		}, vaultApply);
+		return this.presentDecryptModal(active?.path ?? null, decryptedText, {
+			decryptable,
+			password,
+			editorContext: { editor, innerStart: selectionStart, innerEnd: selectionEnd },
+		});
 	}
 	
 	private async showDecryptedResultForPassword(
@@ -704,9 +714,8 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		}
 
 		const editorContext = this.resolveEditorCipherRange(vaultPath, decryptable, cipherLine);
-		const vaultApply = await this.resolveVaultDecryptReplaceRange(vaultPath, decryptable, cipherLine);
 		onDecrypted?.();
-		return this.presentDecryptModal(vaultPath, decryptable, pw, decryptedText, editorContext, vaultApply);
+		return this.presentDecryptModal(vaultPath, decryptedText, { decryptable, password: pw, editorContext, cipherLine });
 	}
 
 	private async fetchPasswordFromUser( hint:string ): Promise<string|null|undefined> {

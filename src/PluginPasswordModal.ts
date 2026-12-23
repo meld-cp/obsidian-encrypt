@@ -14,6 +14,7 @@ export default class PluginPasswordModal extends Modal {
 		private defaultPassword: PasswordAndHint | null,
 		private explanation?: string,
 		private validateHint?: (hint: string) => string | null,
+		private confirmButtonText?: string,
 	) {
 		super(app);
 	}
@@ -42,7 +43,7 @@ export default class PluginPasswordModal extends Modal {
 				this.close();
 			},
 		});
-		form.addConfirmButton();
+		form.addConfirmButton(this.confirmButtonText);
 	}
 
 	open2Async(): Promise<PasswordAndHint | null> {

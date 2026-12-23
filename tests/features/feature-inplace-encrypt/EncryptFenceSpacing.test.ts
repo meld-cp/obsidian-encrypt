@@ -3,6 +3,7 @@ import { TFile } from 'obsidian';
 import type { Editor, EditorPosition } from 'obsidian';
 import type MeldEncrypt from '../../../src/main.ts';
 import PasswordModal from '../../../src/features/feature-inplace-encrypt/PasswordModal.ts';
+import PluginPasswordModal from '../../../src/PluginPasswordModal.ts';
 import DecryptModal from '../../../src/features/feature-inplace-encrypt/DecryptModal.ts';
 import FeatureInplaceEncrypt from '../../../src/features/feature-inplace-encrypt/FeatureInplaceEncrypt.ts';
 import type { Decryptable } from '../../../src/features/feature-inplace-encrypt/Decryptable.ts';
@@ -318,6 +319,23 @@ describe('spacing around encrypted blocks', () => {
 			await finish('decryptInPlace', actions.showDecryptedResultForPassword('note.md', value, 'pw'));
 			expect(file).toBe(before.startsWith('`') ? 'secret' : `${before}secret${after}`);
 		}
+	});
+
+	it.each([['a ', ' b'], ['a\n```encrypt\n', '\n```\nb']])('changes the password on disk, then saves, even if the note changed meanwhile: %j', async (before, after) => {
+		vi.spyOn(PluginPasswordModal.prototype, 'openAsync').mockResolvedValue({ password: 'new', hint: 'h' });
+		file = before + cipher + after;
+		const done = actions.showDecryptedResultForPassword('note.md', new FeatureInplaceTextAnalysis(cipher).decryptable!, 'pw', cipher);
+		await vi.waitFor(() => expect(dialog).toBeDefined());
+		file = 'synced line\n' + file;
+		await dialog!.changePassword!();
+		expect(file).not.toContain(cipher);
+		file = 'another\n' + file;
+		dialog!.text = 'edited';
+		await finish('save', done);
+		expect(file.replace(cipherPattern, 'CIPHER')).toBe('another\nsynced line\n' + before + 'CIPHER' + after);
+		const saved = new FeatureInplaceTextAnalysis(file.match(cipherPattern)![0]).decryptable!;
+		expect(saved.hint).toBe('h');
+		expect(await CryptoHelperFactory.BuildFromDecryptableOrThrow(saved).decryptFromBase64(saved.base64CipherText, 'new')).toBe('edited');
 	});
 
 	it.each(['🔐β ', '%%🔐β '])('replaces only the encrypted part of a line that uses the older marker %s', async prefix => {

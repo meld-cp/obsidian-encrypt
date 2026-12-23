@@ -95,10 +95,10 @@ export class PasswordForm {
 		if (!options.isEncrypting) this.hintSetting.settingEl.hide();
 	}
 
-	public addConfirmButton(): void {
+	public addConfirmButton(text = this.options.isEncrypting ? 'Encrypt' : 'Decrypt'): void {
 		new Setting(this.options.container).addButton(button => {
 			if (this.options.tabIndexes) button.buttonEl.tabIndex = this.options.tabIndexes.submit;
-			button.setButtonText(this.options.isEncrypting ? 'Encrypt' : 'Decrypt').onClick(() => this.submit());
+			button.setButtonText(text).onClick(() => this.submit());
 		});
 	}
 
