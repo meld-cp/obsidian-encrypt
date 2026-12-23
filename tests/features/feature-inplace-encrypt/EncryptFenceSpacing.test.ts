@@ -122,12 +122,12 @@ describe('spacing around encrypted blocks', () => {
 	it.each(followers)('does not add or remove lines when text is encrypted and then decrypted: %j', async after => {
 		const editor = new BufferEditor(`above\nsecret${after}`);
 		await actions.encryptSelection(editor as unknown as Editor, { text: 'secret', hint: '' }, 'pw', at(6), at(12), true);
-		expect(editor.text.replace(cipherPattern, 'CIPHER')).toBe(`above\n${block('CIPHER')}${after}`);
+		expect(editor.text.replace(cipherPattern, 'CIPHER')).toBe(`above\nCIPHER${after}`);
 		cipher = editor.text.match(cipherPattern)![0];
 		expect(await inEditor(editor.text, 'decryptInPlace')).toBe(`above\nsecret${after}`);
 	});
 
-	it.each(['[] and more', 'before []', 'before [] after\nnext', '- []\n- other', '> [!note]\n> []\n> other'])('stays inline when only part of a line is encrypted, then saved and decrypted: %j', async layout => {
+	it.each(['[]', 'above\n[]\n\n\nbelow', '[] and more', 'before []', 'before [] after\nnext', '- []\n- other', '> [!note]\n> []\n> other'])('writes selected text inline, also after it is saved, and restores it when decrypted: %j', async layout => {
 		const start = layout.indexOf('[]');
 		const editor = new BufferEditor(layout.replace('[]', 'secret'));
 		await actions.encryptSelection(editor as unknown as Editor, { text: 'secret', hint: '' }, 'pw', at(start), at(start + 6), true);
@@ -149,7 +149,7 @@ describe('spacing around encrypted blocks', () => {
 		['1. one\n{2. secret}', '1. one\n2. [secret]'],
 		['{- [ ] secret}\n- [x] done', '- [ ] [secret]\n- [x] done'],
 		['- one\n{  secret}\n- three', '- one\n  [secret]\n- three'],
-		// a whole list or quote, and ordinary text, still become a block
+		// a whole list or quote is encrypted with its markers
 		['text\n\n{- one\n- two}\n\ntext', 'text\n\n[- one\n- two]\n\ntext'],
 		['{> quote}\n\ntext', '[> quote]\n\ntext'],
 		['one\n{secret}\nthree', 'one\n[secret]\nthree'],
@@ -222,14 +222,14 @@ describe('spacing around encrypted blocks', () => {
 		}
 
 		it.each([
-			['|', block('CIPHER')],
-			['|\nnext', `${block('CIPHER')}\nnext`],
-			['above\n|\n\nbelow', `above\n${block('CIPHER')}\n\nbelow`],
+			['|', 'CIPHER'],
+			['|\nnext', 'CIPHER\nnext'],
+			['above\n|\n\nbelow', 'above\nCIPHER\n\nbelow'],
 			['code: | end', 'code: CIPHER end'],
 			['- one\n- |\n- three', '- one\n- CIPHER\n- three'],
 			['a\n```encrypt|\n```\n\nb', `a\n${block('CIPHER')}\n\nb`],
 			['a\n```encrypt\n\n|\n```', `a\n${block('CIPHER')}`],
-			['```encrypt\nx\n```\n|', `${'```encrypt\nx\n```'}\n${block('CIPHER')}`],
+			['```encrypt\nx\n```\n|', '```encrypt\nx\n```\nCIPHER'],
 		])('inserts at the cursor or fills the empty block: %j', async (layout, expected) => {
 			expect(await insert(layout)).toBe(expected);
 		});

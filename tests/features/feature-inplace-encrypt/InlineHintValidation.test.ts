@@ -211,7 +211,7 @@ describe('inline password hint validation', () => {
 		{ hint: 'clé 🥑 50% $&', visible: true }, { hint: 'clé 🥑 50% $&', visible: false },
 	])('round-trips an ordinary hint with visibility $visible: $hint', async ({ hint, visible }) => {
 		expect(await actions.encryptSelection(editor, { text: 'secret', hint }, 'pw', start, end, visible)).toBe(true);
-		const parsed = new FeatureInplaceTextAnalysis(payload.split('\n')[1]).decryptable!;
+		const parsed = new FeatureInplaceTextAnalysis(payload).decryptable!;
 
 		expect(parsed.hint ?? '').toBe(hint);
 		expect(parsed.showInReadingView).toBe(visible);
@@ -232,7 +232,7 @@ describe('inline password hint validation', () => {
 		hintRow().input!.change('pet');
 		confirm();
 		await vi.waitFor(() => expect(replaceSelection).toHaveBeenCalled());
-		const parsed = new FeatureInplaceTextAnalysis(payload.split('\n')[1]).decryptable!;
+		const parsed = new FeatureInplaceTextAnalysis(payload).decryptable!;
 		expect(parsed).toMatchObject({ label: 'My *bank* = login', hint: 'pet', showInReadingView: visible, version: 3 });
 		expect(await CryptoHelperFactory.BuildFromDecryptableOrThrow(parsed).decryptFromBase64(parsed.base64CipherText, '')).toBe('secret');
 	});
@@ -264,7 +264,7 @@ describe('inline password hint validation', () => {
 		await dialog!.onClose();
 
 		await vi.waitFor(() => expect(replaceSelection).toHaveBeenCalled());
-		const saved = new FeatureInplaceTextAnalysis(payload.split('\n')[1]).decryptable!;
+		const saved = new FeatureInplaceTextAnalysis(payload).decryptable!;
 		expect(await CryptoHelperFactory.BuildFromDecryptableOrThrow(saved).decryptFromBase64(saved.base64CipherText, 'pw')).toBe('edited secret');
 	});
 });

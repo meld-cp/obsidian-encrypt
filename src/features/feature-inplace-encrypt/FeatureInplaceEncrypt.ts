@@ -220,12 +220,14 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		return { start: start + prefix.length, end };
 	}
 
-	/** Text to put in place of full[start, end): a block when that covers whole lines, otherwise just the inline marker. */
+	/** Text to put in place of full[start, end): the encrypted text itself, or a block if that range is already one. */
 	private wrapSelectionEncryptedBlock(encodedPayload: string, full: string, start: number, end: number): string {
 		const lineBreak = this.getTrailingLineBreak(full, start, end);
-		const startsLine = start === 0 || full.charAt(start - 1) === '\n';
-		const endsLine = lineBreak.length > 0 || /^[ \t]*(?:\r?\n|$)/.test(full.slice(end));
-		if (!startsLine || !endsLine) {
+		const isBlock = findEncryptFences(full).some(fence =>
+			getFenceStart(full, fence) === start
+			&& (end === fence.end || end === fence.end - this.getTrailingLineBreak(full, fence.start, fence.end).length)
+		);
+		if (!isBlock) {
 			return encodedPayload + lineBreak;
 		}
 		return (

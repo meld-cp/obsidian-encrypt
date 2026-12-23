@@ -158,7 +158,7 @@ describe('decrypted text popup modes', () => {
 		await ui.closeResult;
 
 		await vi.waitFor(() => expect(replaceSelection).toHaveBeenCalled());
-		const saved = new FeatureInplaceTextAnalysis(payload.split('\n')[1]).decryptable!;
+		const saved = new FeatureInplaceTextAnalysis(payload).decryptable!;
 		expect(saved.hint).toBe(encrypted.hint);
 		expect(saved.showInReadingView).toBe(visible);
 		expect(await CryptoHelperFactory.BuildFromDecryptableOrThrow(saved).decryptFromBase64(saved.base64CipherText, 'pw')).toBe(editedText);
@@ -174,7 +174,7 @@ describe('decrypted text popup modes', () => {
 		click('Save');
 		await vi.waitFor(() => expect(replaceSelection).toHaveBeenCalled());
 
-		const saved = new FeatureInplaceTextAnalysis(payload.split('\n')[1]).decryptable!;
+		const saved = new FeatureInplaceTextAnalysis(payload).decryptable!;
 		expect(saved.label ?? '').toBe(change ?? label);
 		expect(saved.hint).toBe(encrypted.hint);
 	});
