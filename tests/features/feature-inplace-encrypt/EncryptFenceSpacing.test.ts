@@ -18,6 +18,7 @@ vi.mock('obsidian', () => ({
 }));
 
 type InlineActions = {
+	getRangeToEncrypt(full: string, start: number, end: number): { start: number; end: number };
 	encryptSelection(editor: Editor, value: { text: string; hint: string }, password: string, start: EditorPosition, end: EditorPosition, visible: boolean): Promise<boolean>;
 	decryptSelection(editor: Editor, value: Decryptable, password: string, start: EditorPosition, end: EditorPosition): Promise<boolean>;
 	showDecryptedResultForPassword(path: string, value: Decryptable, password: string, cipherLine?: string): Promise<boolean>;
@@ -128,6 +129,28 @@ describe('spacing around encrypted blocks', () => {
 			expect(await run(editor.text, 'decryptInPlace')).toBe(layout.replace('[]', 'secret'));
 			dialog = undefined;
 		}
+	});
+
+	it.each([
+		['> [!note]\n{> secret\n> more}\n> other', '> [!note]\n> [secret\n> more]\n> other'],
+		['- one\n{- secret}\n- three', '- one\n- [secret]\n- three'],
+		['- one\n{\t- secret}\n- three', '- one\n\t- [secret]\n- three'],
+		['1. one\n{2. secret}', '1. one\n2. [secret]'],
+		['{- [ ] secret}\n- [x] done', '- [ ] [secret]\n- [x] done'],
+		['- one\n{  secret}\n- three', '- one\n  [secret]\n- three'],
+		// a whole list or quote, and ordinary text, still become a block
+		['text\n\n{- one\n- two}\n\ntext', 'text\n\n[- one\n- two]\n\ntext'],
+		['{> quote}\n\ntext', '[> quote]\n\ntext'],
+		['one\n{secret}\nthree', 'one\n[secret]\nthree'],
+		['one\n{**secret** -5}\nthree', 'one\n[**secret** -5]\nthree'],
+		// the line break is not part of the text
+		['{secret\n}\ntext', '[secret]\n\ntext'],
+	])('encrypts the right part of %j', (input, expected) => {
+		const start = input.indexOf('{');
+		const end = input.indexOf('}') - 1;
+		const full = input.replace(/[{}]/g, '');
+		const range = actions.getRangeToEncrypt(full, start, end);
+		expect(full.slice(0, range.start) + '[' + full.slice(range.start, range.end) + ']' + full.slice(range.end)).toBe(expected);
 	});
 
 	it.each(['🔐β ', '%%🔐β '])('replaces only the encrypted part of a line that uses the older marker %s', async prefix => {

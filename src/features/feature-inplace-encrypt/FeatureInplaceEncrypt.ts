@@ -198,6 +198,28 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		el.createEl('pre', { text: source });
 	}
 
+	/**
+	 * Leave out the line break at the end of a selection, and the list or quote marker at the start of it when
+	 * neighbouring lines belong to the same list, quote or callout, so the encrypted text stays inside.
+	 */
+	private getRangeToEncrypt(full: string, start: number, end: number): { start: number; end: number } {
+		const selected = full.slice(start, end);
+		if (selected.trim().length > 0) {
+			end -= this.getTrailingLineBreak(full, start, end).length;
+		}
+		if (start > 0 && full.charAt(start - 1) !== '\n') {
+			return { start, end };
+		}
+		const marker = /^(?:[ \t]*(?:>|[-*+][ \t]|\d+[.)][ \t]))+[ \t]*(?:\[[^\]\n]\][ \t]+)?|^[ \t]+/;
+		const prefix = full.slice(start, end).match(marker)?.[0];
+		const lineBefore = full.slice(0, Math.max(start - 1, 0)).split('\n').pop() ?? '';
+		const lineAfter = full.slice(end).split('\n')[1] ?? '';
+		if (prefix == null || !(marker.test(lineBefore) || marker.test(lineAfter))) {
+			return { start, end };
+		}
+		return { start: start + prefix.length, end };
+	}
+
 	/** Text to put in place of full[start, end): a block when that covers whole lines, otherwise just the inline marker. */
 	private wrapSelectionEncryptedBlock(encodedPayload: string, full: string, start: number, end: number): string {
 		const lineBreak = this.getTrailingLineBreak(full, start, end);
@@ -916,6 +938,9 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		}
 			
 		// get selection to encrypt
+		const range = this.getRangeToEncrypt(editor.getValue(), editor.posToOffset(startPos), editor.posToOffset(endPos));
+		startPos = editor.offsetToPos(range.start);
+		endPos = editor.offsetToPos(range.end);
 		const selectionText = editor.getRange(startPos, endPos);
 
 		// check have not selected encrypted text or part of it
