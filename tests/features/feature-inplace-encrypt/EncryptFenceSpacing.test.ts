@@ -1,0 +1,131 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TFile } from 'obsidian';
+import type { Editor, EditorPosition } from 'obsidian';
+import type MeldEncrypt from '../../../src/main.ts';
+import DecryptModal from '../../../src/features/feature-inplace-encrypt/DecryptModal.ts';
+import FeatureInplaceEncrypt from '../../../src/features/feature-inplace-encrypt/FeatureInplaceEncrypt.ts';
+import type { Decryptable } from '../../../src/features/feature-inplace-encrypt/Decryptable.ts';
+import { FeatureInplaceTextAnalysis } from '../../../src/features/feature-inplace-encrypt/featureInplaceTextAnalysis.ts';
+import { CryptoHelperFactory } from '../../../src/services/CryptoHelperFactory.ts';
+
+vi.mock('obsidian', () => ({
+	Notice: vi.fn(),
+	MarkdownView: class {},
+	Modal: class { titleEl = { setText() {} }; open() {} },
+	Setting: class {},
+	TFile: class {},
+	normalizePath: (path: string) => path,
+}));
+
+type InlineActions = {
+	encryptSelection(editor: Editor, value: { text: string; hint: string }, password: string, start: EditorPosition, end: EditorPosition, visible: boolean): Promise<boolean>;
+	decryptSelection(editor: Editor, value: Decryptable, password: string, start: EditorPosition, end: EditorPosition): Promise<boolean>;
+	showDecryptedResultForPassword(path: string, value: Decryptable, password: string, cipherLine?: string): Promise<boolean>;
+};
+
+/** Editor over a plain string. Positions keep the offset in `ch`, which is all the feature relies on. */
+class BufferEditor {
+	private selection = [0, 0];
+	constructor(public text: string) {}
+	getValue() { return this.text; }
+	focus() {}
+	posToOffset(pos: EditorPosition) { return pos.ch; }
+	offsetToPos(ch: number) { return { line: 0, ch }; }
+	setSelection(from: EditorPosition, to: EditorPosition) { this.selection = [from.ch, to.ch]; }
+	replaceSelection(value: string) {
+		this.text = this.text.slice(0, this.selection[0]) + value + this.text.slice(this.selection[1]);
+	}
+}
+
+const cipherPattern = /🔐[βγ] [^\n]*? 🔐/;
+const at = (ch: number) => ({ line: 0, ch });
+
+describe('spacing around encrypted blocks', () => {
+	let actions: InlineActions;
+	let dialog: DecryptModal | undefined;
+	let cipher: string;
+	let file: string;
+
+	beforeEach(async () => {
+		dialog = undefined;
+		vi.spyOn(DecryptModal.prototype, 'open').mockImplementation(function (this: DecryptModal) { dialog = this; });
+		cipher = `🔐γ ${await CryptoHelperFactory.BuildDefault().encryptToBase64('secret', 'pw')} 🔐`;
+		const note = new TFile();
+		const feature = new FeatureInplaceEncrypt();
+		feature.plugin = { app: {
+			vault: {
+				getAbstractFileByPath: () => note,
+				read: async () => file,
+				modify: async (_file: TFile, value: string) => { file = value; },
+			},
+			workspace: { getActiveFile: () => null, getLeavesOfType: () => [] },
+		} } as unknown as MeldEncrypt;
+		actions = feature as unknown as InlineActions;
+	});
+
+	afterEach(() => { vi.restoreAllMocks(); });
+
+	async function finish(choice: 'save' | 'decryptInPlace', done: Promise<boolean>) {
+		await vi.waitFor(() => expect(dialog).toBeDefined());
+		dialog![choice] = true;
+		dialog!.onClose();
+		await done;
+	}
+
+	async function inEditor(note: string, choice: 'save' | 'decryptInPlace') {
+		const editor = new BufferEditor(note);
+		const start = note.indexOf(cipher);
+		const value = new FeatureInplaceTextAnalysis(cipher).decryptable!;
+		await finish(choice, actions.decryptSelection(editor as unknown as Editor, value, 'pw', at(start), at(start + cipher.length)));
+		return editor.text;
+	}
+
+	async function inFile(note: string, choice: 'save' | 'decryptInPlace') {
+		file = note;
+		const value = new FeatureInplaceTextAnalysis(cipher).decryptable!;
+		await finish(choice, actions.showDecryptedResultForPassword('note.md', value, 'pw', cipher));
+		return file;
+	}
+
+	const block = (body: string) => `\`\`\`encrypt\n${body}\n\`\`\``;
+	const followers = ['\n\n\n**text** below\nmore', '\n\ntext', '\ntext', '\n\n\n', '\n', ''];
+
+	describe.each([['open editor', inEditor], ['file on disk', inFile]] as const)('%s', (_name, run) => {
+		it.each(followers)('keeps what follows the block when saving: %j', async after => {
+			const result = await run(`above\n\n${block(cipher)}${after}`, 'save');
+			expect(result).not.toContain(cipher);
+			expect(result.replace(cipherPattern, 'CIPHER')).toBe(`above\n\n${block('CIPHER')}${after}`);
+		});
+
+		it.each(followers)('keeps what follows the block when decrypting in place: %j', async after => {
+			expect(await run(`above\n\n${block(cipher)}${after}`, 'decryptInPlace')).toBe(`above\n\nsecret${after}`);
+		});
+
+		it('keeps Windows line endings after the block when decrypting in place', async () => {
+			const note = `${block(cipher)}\n\n\ntext`.replace(/\n/g, '\r\n');
+			expect(await run(note, 'decryptInPlace')).toBe('secret\r\n\r\n\r\ntext');
+		});
+	});
+
+	it.each(followers)('does not add or remove lines when text is encrypted and then decrypted: %j', async after => {
+		const editor = new BufferEditor(`above\nsecret${after}`);
+		await actions.encryptSelection(editor as unknown as Editor, { text: 'secret', hint: '' }, 'pw', at(6), at(12), true);
+		expect(editor.text.replace(cipherPattern, 'CIPHER')).toBe(`above\n${block('CIPHER')}${after}`);
+		cipher = editor.text.match(cipherPattern)![0];
+		expect(await inEditor(editor.text, 'decryptInPlace')).toBe(`above\nsecret${after}`);
+	});
+
+	it('starts a new line when the encrypted selection is followed by text', async () => {
+		const editor = new BufferEditor('secret and more');
+		await actions.encryptSelection(editor as unknown as Editor, { text: 'secret', hint: '' }, 'pw', at(0), at(6), true);
+		expect(editor.text.replace(cipherPattern, 'CIPHER')).toBe(`${block('CIPHER')}\n and more`);
+	});
+
+	it.each(['🔐β ', '%%🔐β '])('replaces only the encrypted part of a line that uses the older marker %s', async prefix => {
+		cipher = `${prefix}OLD= ${prefix.startsWith('%%') ? '🔐%%' : '🔐'}`;
+		vi.spyOn(CryptoHelperFactory, 'BuildFromDecryptableOrThrow').mockReturnValue({ decryptFromBase64: async () => 'secret' } as never);
+		file = `before ${cipher} after`;
+		await finish('decryptInPlace', actions.showDecryptedResultForPassword('note.md', new FeatureInplaceTextAnalysis(cipher).decryptable!, 'pw'));
+		expect(file).toBe('before secret after');
+	});
+});

@@ -198,15 +198,24 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		el.createEl('pre', { text: source });
 	}
 
-	private wrapSelectionEncryptedBlock(encodedPayload: string): string {
+	/** Wrap the payload in a fence for full[start, end), adding a line break after it only when one is needed. */
+	private wrapSelectionEncryptedBlock(encodedPayload: string, full: string, start: number, end: number): string {
+		const replacesLineBreak = this.getTrailingLineBreak(full, start, end).length > 0;
+		const hasTextAfter = end < full.length && !/[\r\n]/.test(full.charAt(end));
 		return (
 			'```'
 			+ MELD_ENCRYPT_FENCE_LANG
 			+ '\n'
 			+ encodedPayload
 			+ '\n'
-			+ '```\n'
+			+ '```'
+			+ ( replacesLineBreak || hasTextAfter ? '\n' : '' )
 		);
+	}
+
+	/** Line break at the end of full[start, end), which has to survive when that range is replaced. */
+	private getTrailingLineBreak(full: string, start: number, end: number): string {
+		return full.slice(start, end).match(/\r?\n$/)?.[0] ?? '';
 	}
 
 	private findMeldEncryptedFenceBounds(
@@ -260,7 +269,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		}
 
 		const afterInner = full.slice(innerHi);
-		const closeM = afterInner.match(/^\r?\n\s*```\s*(?:\r?\n|$)/);
+		const closeM = afterInner.match(/^\r?\n\s*```[ \t]*(?:\r?\n|$)/);
 		if (!closeM) {
 			return null;
 		}
@@ -306,7 +315,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 					continue;
 				}
 				const innerStart = openIdx + token.length + afterOpen[0].length;
-				const closeM = full.slice(innerStart).match(/\r?\n\s*```\s*(?:\r?\n|$)/);
+				const closeM = full.slice(innerStart).match(/\r?\n\s*```[ \t]*(?:\r?\n|$)/);
 				if (!closeM) {
 					return null;
 				}
@@ -418,13 +427,13 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 				hint,
 				showReading
 			);
-			const wrapped = this.wrapSelectionEncryptedBlock(encodedText);
 			const latest = await this.plugin.app.vault.read(file);
 			const rangeAgain = this.findPlainEncryptFenceBlockRange(latest, innerTrimmed);
 			if (rangeAgain == null) {
 				new Notice('Could not find this ```encrypt``` block (file changed). Save and try again.');
 				return;
 			}
+			const wrapped = this.wrapSelectionEncryptedBlock(encodedText, latest, rangeAgain.blockStart, rangeAgain.blockEnd);
 			const newContent =
 				latest.slice(0, rangeAgain.blockStart) + wrapped + latest.slice(rangeAgain.blockEnd);
 			await this.plugin.app.vault.modify(file, newContent);
@@ -495,7 +504,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 					continue;
 				}
 				const contentStart = openIdx + token.length + afterOpen[0].length;
-				const closeM = full.slice(contentStart).match(/\r?\n\s*```\s*(?:\r?\n|$)/);
+				const closeM = full.slice(contentStart).match(/\r?\n\s*```[ \t]*(?:\r?\n|$)/);
 				if (!closeM) {
 					searchIdx = openIdx - 1;
 					continue;
@@ -667,8 +676,13 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 					);
 					editorApply.editor.focus();
 					if (decryptModal.decryptInPlace) {
+						const lineBreak = this.getTrailingLineBreak(
+							editorApply.editor.getValue(),
+							editorApply.editor.posToOffset(replaceRange.start),
+							editorApply.editor.posToOffset(replaceRange.end)
+						);
 						editorApply.editor.setSelection(replaceRange.start, replaceRange.end);
-						editorApply.editor.replaceSelection(decryptModal.text);
+						editorApply.editor.replaceSelection(decryptModal.text + lineBreak);
 					} else if (decryptModal.save) {
 						await this.encryptSelection(
 							editorApply.editor,
@@ -688,7 +702,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 					const full = await this.plugin.app.vault.read(vaultApply.file);
 					let insertion: string;
 					if (decryptModal.decryptInPlace) {
-						insertion = decryptModal.text;
+						insertion = decryptModal.text + this.getTrailingLineBreak(full, vaultApply.start, vaultApply.end);
 					} else {
 						const crypto = CryptoHelperFactory.BuildDefault();
 						const encodedText = this.encodeEncryption(
@@ -696,7 +710,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 							decryptable.hint ?? '',
 							decryptable.showInReadingView
 						);
-						insertion = this.wrapSelectionEncryptedBlock(encodedText);
+						insertion = this.wrapSelectionEncryptedBlock(encodedText, full, vaultApply.start, vaultApply.end);
 					}
 					const newContent =
 						full.slice(0, vaultApply.start) + insertion + full.slice(vaultApply.end);
@@ -1272,7 +1286,12 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			encryptable.hint,
 			showInReadingView
 		);
-		const wrapped = this.wrapSelectionEncryptedBlock(encodedText);
+		const wrapped = this.wrapSelectionEncryptedBlock(
+			encodedText,
+			editor.getValue(),
+			editor.posToOffset(finalSelectionStart),
+			editor.posToOffset(finalSelectionEnd)
+		);
 		editor.setSelection(finalSelectionStart, finalSelectionEnd);
 		editor.replaceSelection(wrapped);
 		return true;
