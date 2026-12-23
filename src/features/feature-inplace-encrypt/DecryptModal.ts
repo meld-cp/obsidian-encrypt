@@ -53,6 +53,30 @@ export default class DecryptModal extends Modal {
 
 		const sActions = new Setting(contentEl);
 
+		if (!this.readOnly && this.canDecryptInPlace){
+			sActions.addButton( cb =>{
+				cb.setDestructive()
+				.setButtonText('Decrypt in-place')
+				.onClick( _ =>{
+					this.decryptInPlace = true;
+					this.text = cTextArea.getValue();
+					this.close();
+				});
+			});
+		}
+
+		sActions
+			.addButton( cb =>{
+				cb
+					.setButtonText('Copy')
+					.onClick( async _ =>{
+						await navigator.clipboard.writeText( cTextArea.getValue() );
+						new Notice('Copied!');
+					})
+				;
+			})
+		;
+
 		if (!this.readOnly) {
 			sActions.addButton(cb => {
 				cb
@@ -68,29 +92,6 @@ export default class DecryptModal extends Modal {
 						this.text = cTextArea.getValue();
 						this.close();
 					});
-			});
-		}
-
-		sActions
-			.addButton( cb =>{
-				cb
-					.setButtonText('Copy')
-					.onClick( async _ =>{
-						await navigator.clipboard.writeText( cTextArea.getValue() );
-						new Notice('Copied!');
-					})
-				;
-			})
-		;
-		if (!this.readOnly && this.canDecryptInPlace){
-			sActions.addButton( cb =>{
-				cb.setDestructive()
-				.setButtonText('Decrypt in-place')
-				.onClick( _ =>{
-					this.decryptInPlace = true;
-					this.text = cTextArea.getValue();
-					this.close();
-				});
 			});
 		}
 

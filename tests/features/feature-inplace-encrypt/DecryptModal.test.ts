@@ -124,7 +124,7 @@ describe('decrypted text popup modes', () => {
 
 		expect(ui.textarea?.value).toBe(text);
 		expect(ui.textarea?.inputEl.readOnly).toBe(false);
-		expect(ui.buttons.map(button => button.label)).toEqual(['Save', 'Copy', 'Decrypt in-place']);
+		expect(ui.buttons.map(button => button.label)).toEqual(['Decrypt in-place', 'Copy', 'Save']);
 		ui.modal!.close();
 		expect(await reading).toBe(true);
 		expect(ui.modal?.save).toBe(false);
@@ -151,7 +151,7 @@ describe('decrypted text popup modes', () => {
 		await vi.waitFor(() => expect(ui.modal).not.toBeNull());
 
 		expect(ui.textarea?.inputEl.readOnly).toBe(false);
-		expect(ui.buttons.map(button => button.label)).toEqual(['Save', 'Copy', 'Decrypt in-place']);
+		expect(ui.buttons.map(button => button.label)).toEqual(['Decrypt in-place', 'Copy', 'Save']);
 		const editedText = 'edited café 🥑\nsecond line';
 		ui.textarea!.value = editedText;
 		click('Save');
