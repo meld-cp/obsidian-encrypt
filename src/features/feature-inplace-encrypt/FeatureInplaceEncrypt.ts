@@ -95,6 +95,32 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			}
 		);
 
+		// Only needed when the plugin is enabled or updated while notes are already open
+		if (plugin.app.workspace.layoutReady) {
+			this.runModalAction(() => this.redrawOpenNotes());
+		}
+
+	}
+
+	/**
+	 * Obsidian keeps callouts and tables it has already drawn in live preview when a plugin is enabled or updated.
+	 * Opening the note again in the same tab draws them again.
+	 */
+	private async redrawOpenNotes(): Promise<void> {
+		for (const leaf of this.plugin.app.workspace.getLeavesOfType('markdown')) {
+			const view = leaf.view;
+			if (!(view instanceof MarkdownView) || view.getMode() !== 'source' || !view.editor.getValue().includes(ENCRYPTED_ICON)) {
+				continue;
+			}
+			const hadFocus = view.editor.hasFocus();
+			const state = leaf.getViewState();
+			const position: unknown = leaf.getEphemeralState();
+			await leaf.setViewState({ type: 'empty' });
+			await leaf.setViewState(state, position);
+			if (hadFocus && leaf.view instanceof MarkdownView) {
+				leaf.view.editor.focus();
+			}
+		}
 	}
 
 	onunload(){
