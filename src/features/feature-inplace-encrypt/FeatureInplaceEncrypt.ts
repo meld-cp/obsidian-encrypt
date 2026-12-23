@@ -450,15 +450,21 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			let passwordChange = Promise.resolve();
 
 			const applyNewPassword = async (newPassword: PasswordAndHint): Promise<void> => {
+				const passwordChanged = newPassword.password !== cipher.password;
+				const hintChanged = newPassword.hint !== (cipher.decryptable.hint ?? '');
+				if (!passwordChanged && !hintChanged) {
+					new Notice('Nothing was changed');
+					return;
+				}
 				try {
 					// The text and label as last saved. Edits in the popup are only written by its Save button.
 					if (await this.reencryptCipher(path, cipher, decryptedText, cipher.decryptable.label, newPassword)) {
 						if (path != null) SessionPasswordService.putByPath(newPassword, path);
-						new Notice('Password changed');
+						new Notice(!hintChanged ? 'Password changed' : passwordChanged ? 'Password & hint changed' : 'Hint changed');
 					}
 				} catch (error) {
 					console.error('Failed to change password', error);
-					new Notice('Password wasn\'t changed');
+					new Notice(passwordChanged ? 'Password wasn\'t changed' : 'Hint wasn\'t changed');
 				}
 			};
 			decryptModal.changePassword = async () => {

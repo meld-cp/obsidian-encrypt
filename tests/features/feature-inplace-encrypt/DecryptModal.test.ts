@@ -227,7 +227,7 @@ describe('decrypted text popup modes', () => {
 
 		ask.mockResolvedValueOnce({ password: 'pw 2', hint: 'hint 2' });
 		await click('Change password');
-		expect(Notice).toHaveBeenCalledWith('Password changed');
+		expect(Notice).toHaveBeenCalledWith('Password & hint changed');
 		expect(ui.closed).toBe(0);
 		expect(ui.textarea!.value).toBe('unsaved edit');
 		expect(await read('pw 2')).toEqual({ text, hint: 'hint 2', label: 'Bank' });
@@ -242,6 +242,21 @@ describe('decrypted text popup modes', () => {
 		click('Save');
 		await vi.waitFor(() => expect(replaceSelection).toHaveBeenCalledTimes(3));
 		expect(await read('pw 3')).toEqual({ text: 'unsaved edit', hint: 'hint 3', label: 'Work bank' });
+	});
+
+	it.each([
+		['new', 'ordinary hint', 'Password changed', 1],
+		['pw', 'new hint', 'Hint changed', 1],
+		['pw', '', 'Hint changed', 1],
+		['new', 'new hint', 'Password & hint changed', 1],
+		['pw', 'ordinary hint', 'Nothing was changed', 0],
+	])('says what changed: password %j, hint %j', async (password, hint, message, writes) => {
+		void actions.decryptSelection(editor, encrypted, 'pw', start, end);
+		await vi.waitFor(() => expect(ui.modal).not.toBeNull());
+		vi.spyOn(PluginPasswordModal.prototype, 'openAsync').mockResolvedValueOnce({ password, hint });
+		await click('Change password');
+		expect(vi.mocked(Notice).mock.calls).toEqual([[message]]);
+		expect(replaceSelection).toHaveBeenCalledTimes(writes);
 	});
 
 	it('keeps the old password when changing it fails', async () => {
