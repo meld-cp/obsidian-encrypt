@@ -21,6 +21,7 @@ vi.mock('obsidian', () => ({
 }));
 
 type InlineActions = {
+	processInsertCommand(checking: boolean, editor: Editor): boolean;
 	renderEncryptFenceBlock(source: string, el: HTMLElement, ctx: unknown): void;
 	handleEncryptFencePlaintextClick(path: string, innerTrimmed: string): Promise<void>;
 	getRangeToEncrypt(full: string, start: number, end: number): { start: number; end: number };
@@ -32,6 +33,7 @@ type InlineActions = {
 /** Editor over a plain string. Positions keep the offset in `ch`, which is all the feature relies on. */
 class BufferEditor {
 	private selection = [0, 0];
+	getCursor() { return { line: 0, ch: this.selection[1] }; }
 	constructor(public text: string) {}
 	getValue() { return this.text; }
 	focus() {}
@@ -51,9 +53,11 @@ describe('spacing around encrypted blocks', () => {
 	let dialog: DecryptModal | undefined;
 	let cipher: string;
 	let file: string;
+	let activeFile: { path: string } | null;
 
 	beforeEach(async () => {
 		dialog = undefined;
+		activeFile = null;
 		vi.spyOn(DecryptModal.prototype, 'open').mockImplementation(function (this: DecryptModal) { dialog = this; });
 		cipher = `🔐γ ${await CryptoHelperFactory.BuildDefault().encryptToBase64('secret', 'pw')} 🔐`;
 		const note = new TFile();
@@ -66,7 +70,7 @@ describe('spacing around encrypted blocks', () => {
 				read: async () => file,
 				modify: async (_file: TFile, value: string) => { file = value; },
 			},
-			workspace: { getActiveFile: () => null, getLeavesOfType: () => [] },
+			workspace: { getActiveFile: () => activeFile, getLeavesOfType: () => [] },
 		} } as unknown as MeldEncrypt;
 		actions = feature as unknown as InlineActions;
 	});
@@ -193,6 +197,54 @@ describe('spacing around encrypted blocks', () => {
 		const result = await encryptTyped(`above\n${block(body)}\n\nbelow`, body);
 		expect(result).toEqual({ note: `above\n${block('CIPHER')}\n\nbelow`, text: body });
 		expect(await inFile(file, 'decryptInPlace')).toBe(`above\n${body}\n\nbelow`);
+	});
+
+	describe('insert encrypted text command', () => {
+		async function insert(layout: string, text = 'secret') {
+			let form: PasswordModal | undefined;
+			vi.spyOn(PasswordModal.prototype, 'open').mockImplementation(function (this: PasswordModal) { form = this; });
+			activeFile = { path: 'note.md' };
+			const cursor = layout.indexOf('|');
+			const editor = new BufferEditor(layout.replace('|', ''));
+			editor.setSelection(at(cursor), at(cursor));
+			expect(actions.processInsertCommand(true, editor as unknown as Editor)).toBe(true);
+			expect(form).toBeUndefined();
+			actions.processInsertCommand(false, editor as unknown as Editor);
+			await new Promise(resolve => setTimeout(resolve));
+			if (form == null) return 'no popup';
+			expect(form.showTextToEncrypt).toBe(true);
+			const before = editor.text;
+			Object.assign(form, { resultConfirmed: true, resultPassword: 'pw', resultHint: '', resultShowInReadingView: true, resultTextToEncrypt: text });
+			form.onClose();
+			if (text === '') await new Promise(resolve => setTimeout(resolve, 50));
+			else await vi.waitFor(() => expect(editor.text).not.toBe(before));
+			return editor.text.replace(cipherPattern, 'CIPHER');
+		}
+
+		it.each([
+			['|', block('CIPHER')],
+			['|\nnext', `${block('CIPHER')}\nnext`],
+			['above\n|\n\nbelow', `above\n${block('CIPHER')}\n\nbelow`],
+			['code: | end', 'code: CIPHER end'],
+			['- one\n- |\n- three', '- one\n- CIPHER\n- three'],
+			['a\n```encrypt|\n```\n\nb', `a\n${block('CIPHER')}\n\nb`],
+			['a\n```encrypt\n\n|\n```', `a\n${block('CIPHER')}`],
+			['```encrypt\nx\n```\n|', `${'```encrypt\nx\n```'}\n${block('CIPHER')}`],
+		])('inserts at the cursor or fills the empty block: %j', async (layout, expected) => {
+			expect(await insert(layout)).toBe(expected);
+		});
+
+		it.each(['```encrypt\ntyp|ed\n```', '```encrypt\ntyped\n```|', 'a 🔐γ AB|CD 🔐 b', '%%🔐β AB|CD 🔐%%'])('does not break into existing encrypted text: %j', async layout => {
+			expect(await insert(layout)).toBe('no popup');
+		});
+
+		it('works between two encrypted texts on one line', async () => {
+			expect(await insert('🔐β AA 🔐 | 🔐β BB 🔐').then(t => t.length)).toBeGreaterThan(20);
+		});
+
+		it('does not change the note when no text was entered', async () => {
+			expect(await insert('a |', '')).toBe('a ');
+		});
 	});
 
 	describe('empty block', () => {

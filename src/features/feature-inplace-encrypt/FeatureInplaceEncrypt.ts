@@ -54,6 +54,13 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			editorCheckCallback: (checking, editor, view) => this.processDecryptCommand( checking, editor )
 		});
 
+		plugin.addCommand({
+			id: 'in-place-insert-encrypted',
+			name: 'Insert encrypted text',
+			icon: 'lock-keyhole',
+			editorCheckCallback: (checking, editor, view) => this.processInsertCommand( checking, editor )
+		});
+
 		this.plugin.addRibbonIcon(
 			'lock-keyhole',
 			'Encrypt selection',
@@ -902,6 +909,38 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		);
 	}
 
+	/** Ask for text in the popup and insert it encrypted at the cursor, or in the empty block the cursor is in. */
+	private processInsertCommand(
+		checking: boolean,
+		editor: Editor
+	): boolean {
+		const pos = editor.getCursor('to');
+		if (checking) {
+			return this.promptForTextToEncrypt(checking, editor, pos);
+		}
+
+		const full = editor.getValue();
+		const offset = editor.posToOffset(pos);
+		const fence = this.findEncryptFences(full).find(
+			f => offset >= f.start && offset <= f.end - this.getTrailingLineBreak(full, f.start, f.end).length
+		);
+		if (fence != null && fence.inner.trim().length === 0) {
+			return this.promptForTextToEncrypt(checking, editor, editor.offsetToPos(fence.start), editor.offsetToPos(fence.end));
+		}
+
+		const lineStart = full.lastIndexOf('\n', offset - 1) + 1;
+		const line = full.slice(offset === 0 ? 0 : lineStart).split('\n')[0];
+		const inMarker = [...line.matchAll(/(?:%%)?🔐.*?🔐(?:%%)?/gu)].some(marker => {
+			const start = lineStart + marker.index;
+			return offset > start && offset < start + marker[0].length;
+		});
+		if (fence != null || inMarker) {
+			new Notice('Move out of the encrypted text first.');
+			return false;
+		}
+		return this.promptForTextToEncrypt(checking, editor, pos);
+	}
+
 	private processDecryptCommand(
 		checking: boolean,
 		editor: Editor
@@ -980,11 +1019,12 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 	private promptForTextToEncrypt(
 		checking: boolean,
 		editor: Editor,
-		pos: EditorPosition
+		pos: EditorPosition,
+		endPos = pos
 	) : boolean {
 
 		// show dialog with password, confirmation, hint and text
-		// insert into editor at pos
+		// insert into editor at pos, replacing anything up to endPos
 
 		const activeFile = this.plugin.app.workspace.getActiveFile();
 		if (activeFile == null){
@@ -1026,6 +1066,10 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 				const pw = pwModal.resultPassword ?? ''
 				const hint = pwModal.resultHint;
 				const textToEncrypt = pwModal.resultTextToEncrypt ?? '';
+				if (textToEncrypt.length === 0) {
+					new Notice('No text was entered, so nothing was encrypted.');
+					return;
+				}
 
 				const encryptable = new Encryptable();
 				encryptable.text = textToEncrypt;
@@ -1036,7 +1080,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 					encryptable,
 					pw,
 					pos,
-					pos,
+					endPos,
 					pwModal.resultShowInReadingView ?? this.featureSettings.showMarkerWhenReadingDefault
 				);
 
