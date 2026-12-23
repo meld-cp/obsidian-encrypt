@@ -3,13 +3,13 @@ import DecryptModal from "./DecryptModal.ts";
 import { IMeldEncryptPluginFeature } from "../IMeldEncryptPluginFeature.ts";
 import MeldEncrypt from "../../main.ts";
 import { IMeldEncryptPluginSettings } from "../../settings/MeldEncryptPluginSettings.ts";
-import { IFeatureInplaceEncryptSettings } from "./IFeatureInplaceEncryptSettings.ts";
+import { IFeatureInplaceEncryptSettings, MarkerStyle } from "./IFeatureInplaceEncryptSettings.ts";
 import PasswordModal from "./PasswordModal.ts";
 import { UiHelper } from "../../services/UiHelper.ts";
 import { SessionPasswordService } from "../../services/SessionPasswordService.ts";
 import { CryptoHelperFactory } from "../../services/CryptoHelperFactory.ts";
 import { Decryptable } from "./Decryptable.ts";
-import { createEncryptedMarker, replaceEncryptedText } from './EncryptedMarker.ts';
+import { applyMarkerStyle, createEncryptedMarker, replaceEncryptedText } from './EncryptedMarker.ts';
 import { getInlineHintError, getInlineLabelError } from './InlineHintValidation.ts';
 import { FeatureInplaceTextAnalysis } from "./featureInplaceTextAnalysis.ts";
 import { ENCRYPTED_ICON, MELD_ENCRYPT_BLOCK_HEADER, MELD_ENCRYPT_FENCE_LANG, MELD_ENCRYPT_FENCE_LANG_LEGACY, _HINT, _LABEL, _PREFIXES, _PREFIX_ENCODE_DEFAULT, _PREFIX_ENCODE_DEFAULT_VISIBLE, _SUFFIXES, _SUFFIX_NO_COMMENT, _SUFFIX_WITH_COMMENT } from "./FeatureInplaceConstants.ts";
@@ -31,6 +31,9 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		this.plugin = plugin;
 		this.pluginSettings = settings;
 		this.featureSettings = settings.featureInplaceEncrypt;
+
+		this.updateMarkerStyle();
+		this.plugin.registerEvent(this.plugin.app.workspace.on('window-open', window => this.updateMarkerStyle(window.doc.body)));
 
 		this.plugin.registerMarkdownPostProcessor(
 			(el,ctx) => this.processEncryptedCodeBlockProcessor(el, ctx)
@@ -89,7 +92,20 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 	}
 
 	onunload(){
+		this.getWindowBodies().forEach(body => applyMarkerStyle(body));
+	}
 
+	/** Main window and any pop-out windows. */
+	private getWindowBodies(): Set<HTMLElement> {
+		const workspace = this.plugin.app.workspace;
+		const bodies = new Set([workspace.containerEl.ownerDocument.body]);
+		workspace.iterateAllLeaves(leaf => { bodies.add(leaf.view.containerEl.ownerDocument.body); });
+		return bodies;
+	}
+
+	private updateMarkerStyle(...newBodies: HTMLElement[]): void {
+		const { markerStyle, markerNamesInCaps } = this.featureSettings;
+		[...this.getWindowBodies(), ...newBodies].forEach(body => applyMarkerStyle(body, markerStyle, markerNamesInCaps));
 	}
 
 	private processEncryptedCodeBlockProcessor(el: HTMLElement, ctx: MarkdownPostProcessorContext){
@@ -758,6 +774,33 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 					render: row => {
 						row.addToggle(toggle => toggle.setValue(this.featureSettings.showMarkerWhenReadingDefault).onChange(async value => {
 							this.featureSettings.showMarkerWhenReadingDefault = value;
+							await saveSettingCallback();
+						}));
+					},
+				},
+				{
+					name: 'Encrypted text style',
+					desc: 'What encrypted text shows in your notes. The label and password hint only show when they are set.',
+					render: row => {
+						row.addDropdown(dropdown => dropdown
+							.addOption('full', 'Icons and names')
+							.addOption('icons', 'Icons only')
+							.addOption('names', 'Names only')
+							.setValue(this.featureSettings.markerStyle ?? 'full')
+							.onChange(async value => {
+								this.featureSettings.markerStyle = value as MarkerStyle;
+								this.updateMarkerStyle();
+								await saveSettingCallback();
+							}));
+					},
+				},
+				{
+					name: 'Names in all caps',
+					desc: 'Show the names as ENCRYPTED, LABEL and PASS-HINT. When off: Encrypted, Label and Pass-Hint.',
+					render: row => {
+						row.addToggle(toggle => toggle.setValue(this.featureSettings.markerNamesInCaps ?? true).onChange(async value => {
+							this.featureSettings.markerNamesInCaps = value;
+							this.updateMarkerStyle();
 							await saveSettingCallback();
 						}));
 					},

@@ -1,4 +1,5 @@
 import { FeatureInplaceTextAnalysis } from './featureInplaceTextAnalysis.ts';
+import type { MarkerStyle } from './IFeatureInplaceEncryptSettings.ts';
 
 /** Encrypted text within a line, including its lock icons. */
 export const ENCRYPTED_TEXT_PATTERN = /%%🔐.*?🔐%%|🔐.*?🔐/gu;
@@ -23,6 +24,13 @@ function addPart(marker: HTMLElement, icon: string, name: string, value = ''): v
 	marker.createSpan({ cls: 'meld-encrypt-marker-icon', text: `${icon} ` });
 	marker.createSpan({ cls: 'meld-encrypt-marker-name', text: `${name} ` });
 	marker.appendText(value);
+}
+
+/** Set on the page rather than on each marker, so that a changed setting shows everywhere at once. */
+export function applyMarkerStyle(body: HTMLElement, style: MarkerStyle = 'full', namesInCaps = true): void {
+	body.toggleClass('meld-encrypt-marker-hide-names', style === 'icons');
+	body.toggleClass('meld-encrypt-marker-hide-icons', style === 'names');
+	body.toggleClass('meld-encrypt-marker-title-case', !namesInCaps);
 }
 
 const LINE_CONTAINERS = 'p, li, td, th, h1, h2, h3, h4, h5, h6, dt, dd, pre, div';

@@ -78,6 +78,15 @@
 	text-transform: uppercase;
 }
 
+.meld-encrypt-marker-title-case .meld-encrypt-marker-name {
+	text-transform: none;
+}
+
+.meld-encrypt-marker-hide-names .meld-encrypt-marker-name,
+.meld-encrypt-marker-hide-icons .meld-encrypt-marker-icon {
+	display: none;
+}
+
 .meld-encrypt-fenced-marker {
 	margin: 0.5em 0;
 }

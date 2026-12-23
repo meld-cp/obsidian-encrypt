@@ -95,7 +95,9 @@ export default class MeldEncrypt extends Plugin {
 			featureInplaceEncrypt:{
 				expandToWholeLines: false,
 				markerSearchLimit: 10000,
-				showMarkerWhenReadingDefault: true
+				showMarkerWhenReadingDefault: true,
+				markerStyle: 'full',
+				markerNamesInCaps: true
 			}
 		}
 

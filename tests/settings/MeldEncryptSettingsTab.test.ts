@@ -156,9 +156,31 @@ describe('searchable settings', () => {
 		const definitions = tab.getSettingDefinitions().slice(6);
 		const group = definitions[0] as { heading: string; items: SettingDefinitionItem[] };
 		expect(group.heading).toBe('In-place encryption');
-		expect(group.items).toHaveLength(3);
+		expect(group.items).toHaveLength(5);
 		await changeHandler(group.items[0] as SettingDefinitionRender)(false);
 		expect(settings.featureInplaceEncrypt.expandToWholeLines).toBe(false);
 		expect(saveSettings).toHaveBeenCalledOnce();
 	});
+	it('applies the encrypted text style to the page right away and saves it', async () => {
+		const classes = new Set<string>();
+		const body = { toggleClass: (name: string, on: boolean) => { if (on) classes.add(name); else classes.delete(name); } };
+		const containerEl = { ownerDocument: { body } };
+		const feature = new FeatureInplaceEncrypt();
+		feature.featureSettings = settings.featureInplaceEncrypt;
+		feature.plugin = { app: { workspace: { containerEl, iterateAllLeaves: (callback: (leaf: unknown) => void) => callback({ view: { containerEl } }) } } } as unknown as MeldEncrypt;
+		const [group] = feature.getSettingDefinitions(saveSettings) as { items: SettingDefinitionRender[] }[];
+		const change = (name: string, value: unknown) => changeHandler(group.items.find(item => item.name === name)!)(value);
+
+		await change('Encrypted text style', 'icons');
+		expect([...classes]).toEqual(['meld-encrypt-marker-hide-names']);
+		await change('Encrypted text style', 'names');
+		await change('Names in all caps', false);
+		expect([...classes]).toEqual(['meld-encrypt-marker-hide-icons', 'meld-encrypt-marker-title-case']);
+		await change('Encrypted text style', 'full');
+		await change('Names in all caps', true);
+		expect([...classes]).toEqual([]);
+		expect(settings.featureInplaceEncrypt).toMatchObject({ markerStyle: 'full', markerNamesInCaps: true });
+		expect(saveSettings).toHaveBeenCalledTimes(5);
+	});
+
 });
