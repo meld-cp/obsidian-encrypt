@@ -167,6 +167,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		const path = ctx.sourcePath;
 
 		if (analysis.canDecrypt && analysis.decryptable != null) {
+			el.toggleClass('meld-encrypt-fence-hidden', !analysis.decryptable.showInReadingView);
 			const details = el.createEl('details', { cls: 'meld-encrypt-fenced-details' });
 			details.createEl('summary', { cls: 'meld-encrypt-fenced-summary', text: 'ENCRYPTED DATA' });
 			const body = details.createDiv({ cls: 'meld-encrypt-fenced-body' });

@@ -66,6 +66,11 @@
 	background-color: var(--background-secondary);
 }
 
+/* "Show encrypted marker in reading view" is off for this block. It stays visible while editing. */
+.markdown-preview-view .meld-encrypt-fence-hidden {
+	display: none;
+}
+
 .meld-encrypt-fenced-summary {
 	cursor: pointer;
 	font-weight: 600;
