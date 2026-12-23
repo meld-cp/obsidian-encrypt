@@ -1,4 +1,4 @@
-import { Editor, EditorPosition, MarkdownView, MarkdownPostProcessorContext, normalizePath, Notice, TFile } from "obsidian";
+import { Editor, EditorPosition, MarkdownView, MarkdownPostProcessorContext, MarkdownSectionInformation, normalizePath, Notice, TFile } from "obsidian";
 import DecryptModal from "./DecryptModal.ts";
 import { IMeldEncryptPluginFeature } from "../IMeldEncryptPluginFeature.ts";
 import MeldEncrypt from "../../main.ts";
@@ -167,6 +167,16 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		const analysis = new FeatureInplaceTextAnalysis(innerTrim);
 		const path = ctx.sourcePath;
 
+		if (innerTrim.length === 0) {
+			const actions = el.createDiv({ cls: 'meld-encrypt-fenced-actions' });
+			const btn = actions.createEl('button', { text: 'Write secret', cls: 'mod-cta meld-encrypt-fenced-encrypt-btn' });
+			btn.onClickEvent((ev) => {
+				ev.preventDefault();
+				void this.handleEmptyEncryptFenceClick(path, ctx.getSectionInfo(el));
+			});
+			return;
+		}
+
 		if (analysis.canDecrypt && analysis.decryptable != null) {
 			el.toggleClass('meld-encrypt-fence-hidden', !analysis.decryptable.showInReadingView);
 			const details = el.createEl('details', { cls: 'meld-encrypt-fenced-details' });
@@ -290,11 +300,18 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		return s.replace(/\r\n/g, '\n').trim();
 	}
 
-	/** Block whose text matches the one shown in the preview. */
-	private findPlainEncryptFenceBlockRange(full: string, innerTrimmed: string): { blockStart: number; blockEnd: number; plainInner: string } | null {
+	private getLineNumber(full: string, offset: number): number {
+		return full.slice(0, offset).split('\n').length - 1;
+	}
+
+	/** Block whose text matches the one shown in the preview. If several do, the one closest to `line`. */
+	private findPlainEncryptFenceBlockRange(full: string, innerTrimmed: string, line = 0): { blockStart: number; blockEnd: number; plainInner: string } | null {
 		const target = this.normalizeEncryptFenceInner(innerTrimmed);
-		const fence = this.findEncryptFences(full).find(f => this.normalizeEncryptFenceInner(f.inner) === target);
-		return fence ? { blockStart: fence.start, blockEnd: fence.end, plainInner: fence.inner } : null;
+		const distance = (f: EncryptFence) => Math.abs(this.getLineNumber(full, f.start) - line);
+		const fence = this.findEncryptFences(full)
+			.filter(f => this.normalizeEncryptFenceInner(f.inner) === target)
+			.sort((a, b) => distance(a) - distance(b))[0];
+		return fence != null ? { blockStart: fence.start, blockEnd: fence.end, plainInner: fence.inner } : null;
 	}
 
 	/**
@@ -303,7 +320,8 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 	 */
 	private findPlainEncryptFenceInOpenEditors(
 		path: string,
-		innerTrimmed: string
+		innerTrimmed: string,
+		line?: number
 	): { editor: Editor; blockStart: EditorPosition; blockEnd: EditorPosition; plainInner: string } | null {
 		const targetPath = normalizePath(path);
 		const leaves = this.plugin.app.workspace.getLeavesOfType('markdown');
@@ -313,7 +331,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 				continue;
 			}
 			const editor = view.editor;
-			const range = this.findPlainEncryptFenceBlockRange(editor.getValue(), innerTrimmed);
+			const range = this.findPlainEncryptFenceBlockRange(editor.getValue(), innerTrimmed, line);
 			if (range != null) {
 				return {
 					editor,
@@ -326,14 +344,29 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		return null;
 	}
 
-	private async handleEncryptFencePlaintextClick(path: string, innerTrimmed: string): Promise<void> {
+	/** Ask for the text in the popup, so that it is only ever written to the note encrypted. */
+	private async handleEmptyEncryptFenceClick(path: string, section: MarkdownSectionInformation | null): Promise<void> {
+		// Make sure the clicked block can be found again before anything is typed
+		const lines = section == null ? [] : this.findEncryptFences(section.text)
+			.filter(f => f.inner.trim().length === 0)
+			.map(f => this.getLineNumber(section.text, f.start))
+			.filter(line => line >= section.lineStart && line <= section.lineEnd);
+		if (lines.length !== 1) {
+			new Notice('Could not find this block in the note. Blocks inside a list, quote or callout are not supported.');
+			return;
+		}
+		await this.handleEncryptFencePlaintextClick(path, '', lines[0]);
+	}
+
+	/** `emptyBlockLine`: line of the block when it is empty and the popup has to ask for the text. */
+	private async handleEncryptFencePlaintextClick(path: string, innerTrimmed: string, emptyBlockLine?: number): Promise<void> {
 		const file = this.plugin.app.vault.getAbstractFileByPath(path);
 		if (!(file instanceof TFile)) {
 			new Notice('Could not open this note file.');
 			return;
 		}
 
-		const editorHit = this.findPlainEncryptFenceInOpenEditors(path, innerTrimmed);
+		const editorHit = this.findPlainEncryptFenceInOpenEditors(path, innerTrimmed, emptyBlockLine);
 
 		let defaultPassword = '';
 		let defaultHint = '';
@@ -350,11 +383,17 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			confirmPassword,
 			this.featureSettings.showMarkerWhenReadingDefault,
 			defaultPassword,
-			defaultHint
+			defaultHint,
+			/*showTextToEncrypt*/ emptyBlockLine != null
 		);
 
 		pwModal.onClose = () => this.runModalAction(async () => {
 			if (!pwModal.resultConfirmed) {
+				return;
+			}
+			const typedText = pwModal.resultTextToEncrypt ?? '';
+			if (emptyBlockLine != null && typedText.length === 0) {
+				new Notice('No text was entered, so nothing was encrypted.');
 				return;
 			}
 			const pw = pwModal.resultPassword ?? '';
@@ -364,7 +403,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 
 			if (editorHit != null) {
 				const encryptable = new Encryptable();
-				encryptable.text = editorHit.plainInner.replace(/\r\n/g, '\n');
+				encryptable.text = emptyBlockLine != null ? typedText : editorHit.plainInner.replace(/\r\n/g, '\n');
 				encryptable.hint = hint;
 				const encrypted = await this.encryptSelection(
 					editorHit.editor,
@@ -379,7 +418,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			}
 
 			const full = await this.plugin.app.vault.read(file);
-			const range = this.findPlainEncryptFenceBlockRange(full, innerTrimmed);
+			const range = this.findPlainEncryptFenceBlockRange(full, innerTrimmed, emptyBlockLine);
 			if (range == null) {
 				new Notice(
 					'Could not find this ```encrypt``` block on disk. Save the note (Ctrl+S), or open it in Edit / Live Preview so the block is in the editor, then try again.'
@@ -388,12 +427,12 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			}
 			const crypto = CryptoHelperFactory.BuildDefault();
 			const encodedText = this.encodeEncryption(
-				await crypto.encryptToBase64(range.plainInner.replace(/\r\n/g, '\n'), pw),
+				await crypto.encryptToBase64(emptyBlockLine != null ? typedText : range.plainInner.replace(/\r\n/g, '\n'), pw),
 				hint,
 				showReading
 			);
 			const latest = await this.plugin.app.vault.read(file);
-			const rangeAgain = this.findPlainEncryptFenceBlockRange(latest, innerTrimmed);
+			const rangeAgain = this.findPlainEncryptFenceBlockRange(latest, innerTrimmed, emptyBlockLine);
 			if (rangeAgain == null) {
 				new Notice('Could not find this ```encrypt``` block (file changed). Save and try again.');
 				return;
