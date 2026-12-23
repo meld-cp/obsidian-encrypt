@@ -46,4 +46,6 @@ export const _SUFFIXES = [
 export const _HINT = '💡';
 
 /** Optional readable description of the encrypted text, stored before the hint. */
+/** Shown under the label field. */
+export const LABEL_DESCRIPTION = 'Useful for hinting what the text is of or for. (Not encrypted)';
 export const _LABEL = '🏷️';

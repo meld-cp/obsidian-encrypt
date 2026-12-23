@@ -1,5 +1,6 @@
 import { App, Modal, Notice, Setting, TextAreaComponent } from 'obsidian';
 import ConfirmModal from './ConfirmModal.ts';
+import { LABEL_DESCRIPTION } from './FeatureInplaceConstants.ts';
 import { getInlineLabelError } from './InlineHintValidation.ts';
 
 export default class DecryptModal extends Modal {
@@ -48,7 +49,7 @@ export default class DecryptModal extends Modal {
 		if (!this.readOnly) {
 			new Setting(contentEl)
 				.setName('Optional label')
-				.setDesc('Says what the text is. Shown in the note and not encrypted.')
+				.setDesc(LABEL_DESCRIPTION)
 				.addText( cb => {
 					cb.setValue(label).onChange( value => { label = value; } );
 				})
@@ -63,7 +64,7 @@ export default class DecryptModal extends Modal {
 				.setButtonText('Decrypt in-place')
 				.setClass('meld-encrypt-decrypt-actions-left')
 				.onClick( _ =>{
-					new ConfirmModal(this.app, 'The text will be written to the note unencrypted.', () => {
+					new ConfirmModal(this.app, 'Once decrypted, sync or recovery plugins may catch and save a readable copy. If you plan to encrypt this text again, strongly avoid decrypting it here.', () => {
 						this.decryptInPlace = true;
 						this.text = cTextArea.getValue();
 						this.close();

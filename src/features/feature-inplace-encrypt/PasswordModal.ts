@@ -1,6 +1,7 @@
 import { App, Modal, Setting } from 'obsidian';
 import { SessionPasswordService } from '../../services/SessionPasswordService.ts';
 import { PasswordForm } from '../../services/PasswordForm.ts';
+import { LABEL_DESCRIPTION } from './FeatureInplaceConstants.ts';
 import { getInlineHintError, getInlineLabelError } from './InlineHintValidation.ts';
 
 export default class PasswordModal extends Modal {
@@ -58,16 +59,15 @@ export default class PasswordModal extends Modal {
 			},
 		});
 
-		const labelDescription = 'Says what the text is. Shown in the note and not encrypted.';
 		const labelSetting = new Setting(contentEl)
 			.setName('Optional label')
-			.setDesc(labelDescription)
+			.setDesc(LABEL_DESCRIPTION)
 			.addText(input => {
 				input.inputEl.placeholder = 'Label';
 				input.onChange(value => {
 					label = value;
 					this.invalidate();
-					labelSetting.setDesc(getInlineLabelError(label) ?? labelDescription);
+					labelSetting.setDesc(getInlineLabelError(label) ?? LABEL_DESCRIPTION);
 				});
 			});
 		if (!this.isEncrypting) labelSetting.settingEl.hide();
