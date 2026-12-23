@@ -9,12 +9,13 @@ import { UiHelper } from "../../services/UiHelper.ts";
 import { SessionPasswordService } from "../../services/SessionPasswordService.ts";
 import { CryptoHelperFactory } from "../../services/CryptoHelperFactory.ts";
 import { Decryptable } from "./Decryptable.ts";
+import { EncryptFence, findEncryptFences } from './EncryptFences.ts';
+import { encryptedMarkerExtension } from './EncryptedMarkerExtension.ts';
 import { applyMarkerStyle, createEncryptedMarker, replaceEncryptedText } from './EncryptedMarker.ts';
 import { getInlineHintError, getInlineLabelError } from './InlineHintValidation.ts';
 import { FeatureInplaceTextAnalysis } from "./featureInplaceTextAnalysis.ts";
 import { ENCRYPTED_ICON, MELD_ENCRYPT_BLOCK_HEADER, MELD_ENCRYPT_FENCE_LANG, MELD_ENCRYPT_FENCE_LANG_LEGACY, _HINT, _LABEL, _PREFIXES, _PREFIX_ENCODE_DEFAULT, _PREFIX_ENCODE_DEFAULT_VISIBLE, _SUFFIXES, _SUFFIX_NO_COMMENT, _SUFFIX_WITH_COMMENT } from "./FeatureInplaceConstants.ts";
 
-type EncryptFence = { start: number; innerStart: number; inner: string; end: number };
 type EditorCipherContext = { editor: Editor; innerStart: EditorPosition; innerEnd: EditorPosition };
 
 enum EncryptOrDecryptMode{
@@ -38,6 +39,11 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		this.plugin.registerMarkdownPostProcessor(
 			(el,ctx) => this.processEncryptedCodeBlockProcessor(el, ctx)
 		);
+
+		this.plugin.registerEditorExtension(encryptedMarkerExtension((path, encryptedText) => {
+			const decryptable = new FeatureInplaceTextAnalysis(encryptedText).decryptable;
+			this.runModalAction(() => this.handleReadingIndicatorClick(path, decryptable, encryptedText));
+		}));
 
 		const renderEncryptFence = (source: string, el: HTMLElement, ctx: MarkdownPostProcessorContext) =>
 			this.renderEncryptFenceBlock(source, el, ctx);
@@ -238,45 +244,6 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		return full.slice(start, end).match(/\r?\n$/)?.[0] ?? '';
 	}
 
-	/**
-	 * Every closed `encrypt` block in the note. Follows the Markdown rule that a block ends at a fence of the same
-	 * character that is at least as long as the opening one, so longer fences can hold other code blocks.
-	 * `end` includes the line break after the closing fence.
-	 */
-	private findEncryptFences(full: string): EncryptFence[] {
-		const fences: EncryptFence[] = [];
-		let open: { fence: string; isEncrypt: boolean; start: number; innerStart: number } | null = null;
-		let offset = 0;
-		for (const line of full.split('\n')) {
-			const lineStart = offset;
-			const lineEnd = Math.min(lineStart + line.length + 1, full.length);
-			offset = lineStart + line.length + 1;
-			if (open == null) {
-				const opening = line.match(/^( {0,3})(`{3,}(?=[^`]*$)|~{3,})\s*(.*?)\s*$/);
-				if (opening) {
-					const [, indent, fence, lang] = opening;
-					open = {
-						fence,
-						isEncrypt: indent === '' && [MELD_ENCRYPT_FENCE_LANG, MELD_ENCRYPT_FENCE_LANG_LEGACY].includes(lang),
-						start: lineStart,
-						innerStart: lineEnd,
-					};
-				}
-				continue;
-			}
-			const closing = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/)?.[1];
-			if (closing == null || !closing.startsWith(open.fence)) {
-				continue;
-			}
-			if (open.isEncrypt) {
-				const inner = full.slice(open.innerStart, lineStart).replace(/\r?\n$/, '');
-				fences.push({ start: open.start, innerStart: open.innerStart, inner, end: lineEnd });
-			}
-			open = null;
-		}
-		return fences;
-	}
-
 	/** Match fence body across \\r\\n vs \\n and outer trim (preview vs editor). */
 	private normalizeEncryptFenceInner(s: string): string {
 		return s.replace(/\r\n/g, '\n').trim();
@@ -290,7 +257,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 	private findPlainEncryptFenceBlockRange(full: string, innerTrimmed: string, line = 0): { blockStart: number; blockEnd: number; plainInner: string } | null {
 		const target = this.normalizeEncryptFenceInner(innerTrimmed);
 		const distance = (f: EncryptFence) => Math.abs(this.getLineNumber(full, f.start) - line);
-		const fence = this.findEncryptFences(full)
+		const fence = findEncryptFences(full)
 			.filter(f => this.normalizeEncryptFenceInner(f.inner) === target)
 			.sort((a, b) => distance(a) - distance(b))[0];
 		return fence != null ? { blockStart: fence.start, blockEnd: fence.end, plainInner: fence.inner } : null;
@@ -332,7 +299,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 	/** Ask for the text in the popup, so that it is only ever written to the note encrypted. */
 	private async handleEmptyEncryptFenceClick(path: string, section: MarkdownSectionInformation | null): Promise<void> {
 		// Make sure the clicked block can be found again before anything is typed
-		const lines = section == null ? [] : this.findEncryptFences(section.text)
+		const lines = section == null ? [] : findEncryptFences(section.text)
 			.filter(f => f.inner.trim().length === 0)
 			.map(f => this.getLineNumber(section.text, f.start))
 			.filter(line => line >= section.lineStart && line <= section.lineEnd);
@@ -469,7 +436,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		innerLo: number,
 		innerHi: number
 	): { start: number; end: number } {
-		const fence = this.findEncryptFences(full).find(
+		const fence = findEncryptFences(full).find(
 			f => innerLo < f.innerStart + f.inner.length && innerHi > f.innerStart
 		);
 		if (fence == null) {
@@ -906,7 +873,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 
 		const full = editor.getValue();
 		const offset = editor.posToOffset(pos);
-		const fence = this.findEncryptFences(full).find(
+		const fence = findEncryptFences(full).find(
 			f => offset >= f.start && offset <= f.end - this.getTrailingLineBreak(full, f.start, f.end).length
 		);
 		if (fence != null && fence.inner.trim().length === 0) {

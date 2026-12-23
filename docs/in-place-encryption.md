@@ -69,11 +69,13 @@ change or remove a label later by decrypting the text and choosing **Save**.
 6. Your decrypted text appears in a dialog window. You can save it, copy the text, or click **Decrypt in-place** to decrypt the text directly in the note.
    ![dialog_window](assets/dia_win.png)
 
-### Reading View
+### Clicking Encrypted Text
 
-Visible encrypted text is shown as a clickable item with its label and password hint, if it has
+In reading view and live preview, visible encrypted text is shown as a clickable item with its label and password hint, if it has
 any: `🔐 ENCRYPTED | 🏷️ LABEL: Bank login | 💡 PASS-HINT: pet`. Click it to open the decrypted
 text, where you can also copy it, save changes or decrypt it in-place.
+
+While editing, move the cursor onto it to see the full encrypted text.
 
 ## Saving Edited Text
 
