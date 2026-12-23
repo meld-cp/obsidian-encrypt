@@ -109,7 +109,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		const file = this.plugin.app.vault.getAbstractFileByPath(path);
 		const sources = this.plugin.app.workspace.getLeavesOfType('markdown')
 			.map(leaf => leaf.view)
-			.filter(view => view instanceof MarkdownView && view.file?.path === path)
+			.filter(view => view instanceof MarkdownView && view.file?.path === path && view.getMode() === 'source')
 			.map(view => (view as MarkdownView).editor.getValue());
 		if (file instanceof TFile) {
 			sources.push(await this.plugin.app.vault.read(file));
@@ -295,6 +295,9 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			const view = leaf.view;
 			if (!(view instanceof MarkdownView) || !view.file || normalizePath(view.file.path) !== targetPath) {
 				continue;
+			}
+			if (view.getMode() !== 'source') {
+				continue; // changes to the hidden editor of a reading view are not saved
 			}
 			const editor = view.editor;
 			const range = this.findPlainEncryptFenceBlockRange(editor.getValue(), innerTrimmed, line);
@@ -516,6 +519,9 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			const view = leaf.view;
 			if (!(view instanceof MarkdownView) || !view.file || normalizePath(view.file.path) !== targetPath) {
 				continue;
+			}
+			if (view.getMode() !== 'source') {
+				continue; // changes to the hidden editor of a reading view are not saved
 			}
 			const editor = view.editor;
 			const inner = this.resolveCipherInnerOffsets(editor.getValue(), decryptable, cipherLine);
