@@ -188,6 +188,12 @@ describe('spacing around encrypted blocks', () => {
 		expect(result.note).toBe(`${example}${block('CIPHER')}`);
 	});
 
+	it.each(['\n\nsecret\n\n\n', '\nsecret', 'secret\n', '  secret\n\nmore  '])('keeps blank lines and spaces inside a typed block: %j', async body => {
+		const result = await encryptTyped(`above\n${block(body)}\n\nbelow`, body);
+		expect(result).toEqual({ note: `above\n${block('CIPHER')}\n\nbelow`, text: body });
+		expect(await inFile(file, 'decryptInPlace')).toBe(`above\n${body}\n\nbelow`);
+	});
+
 	it.each(['🔐β ', '%%🔐β '])('replaces only the encrypted part of a line that uses the older marker %s', async prefix => {
 		cipher = `${prefix}OLD= ${prefix.startsWith('%%') ? '🔐%%' : '🔐'}`;
 		vi.spyOn(CryptoHelperFactory, 'BuildFromDecryptableOrThrow').mockReturnValue({ decryptFromBase64: async () => 'secret' } as never);

@@ -294,11 +294,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 	private findPlainEncryptFenceBlockRange(full: string, innerTrimmed: string): { blockStart: number; blockEnd: number; plainInner: string } | null {
 		const target = this.normalizeEncryptFenceInner(innerTrimmed);
 		const fence = this.findEncryptFences(full).find(f => this.normalizeEncryptFenceInner(f.inner) === target);
-		if (fence == null) {
-			return null;
-		}
-		const plainInner = fence.inner.replace(/^(?:[ \t]*\r?\n)+/, '').replace(/(?:\r?\n[ \t]*)+$/, '');
-		return { blockStart: fence.start, blockEnd: fence.end, plainInner };
+		return fence ? { blockStart: fence.start, blockEnd: fence.end, plainInner: fence.inner } : null;
 	}
 
 	/**
