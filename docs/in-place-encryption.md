@@ -71,8 +71,9 @@ change or remove a label later by decrypting the text and choosing **Save**.
 
 ### Reading View
 
-Click a visible 🔐 marker to reveal its decrypted text. This popup is read-only and offers **Copy**.
-To edit and save encrypted text, switch to the editor and use the **Decrypt** command.
+Visible encrypted text is shown as a clickable item with its label and password hint, if it has
+any: `🔐 ENCRYPTED | 🏷️ LABEL: Bank login | 💡 PASS-HINT: pet`. Click it to open the decrypted
+text, where you can also copy it, save changes or decrypt it in-place.
 
 ## Saving Edited Text
 

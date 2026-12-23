@@ -54,8 +54,32 @@
 	min-width: 0;
 }
 
-.meld-encrypt-inline-reading-marker {
+.meld-encrypt-marker {
+	padding: 0 0.4em;
+	box-shadow: inset 0 0 0 1px var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	background-color: var(--background-secondary);
+	color: var(--text-normal);
 	cursor: pointer;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	box-decoration-break: clone;
+	-webkit-box-decoration-break: clone;
+}
+
+.meld-encrypt-marker:hover {
+	background-color: var(--background-modifier-hover);
+}
+
+.meld-encrypt-marker-name {
+	color: var(--text-muted);
+	font-size: 0.85em;
+	font-weight: 600;
+	text-transform: uppercase;
+}
+
+.meld-encrypt-fenced-marker {
+	margin: 0.5em 0;
 }
 
 .meld-encrypt-fenced-details {
@@ -98,7 +122,6 @@
 	margin-top: 0.5em;
 }
 
-.meld-encrypt-fenced-decrypt-btn,
 .meld-encrypt-fenced-encrypt-btn {
 	margin: 0;
 }

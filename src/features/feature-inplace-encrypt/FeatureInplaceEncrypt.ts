@@ -9,6 +9,7 @@ import { UiHelper } from "../../services/UiHelper.ts";
 import { SessionPasswordService } from "../../services/SessionPasswordService.ts";
 import { CryptoHelperFactory } from "../../services/CryptoHelperFactory.ts";
 import { Decryptable } from "./Decryptable.ts";
+import { createEncryptedMarker, replaceEncryptedText } from './EncryptedMarker.ts';
 import { getInlineHintError, getInlineLabelError } from './InlineHintValidation.ts';
 import { FeatureInplaceTextAnalysis } from "./featureInplaceTextAnalysis.ts";
 import { ENCRYPTED_ICON, MELD_ENCRYPT_BLOCK_HEADER, MELD_ENCRYPT_FENCE_LANG, MELD_ENCRYPT_FENCE_LANG_LEGACY, _HINT, _LABEL, _PREFIXES, _PREFIX_ENCODE_DEFAULT, _PREFIX_ENCODE_DEFAULT_VISIBLE, _SUFFIXES, _SUFFIX_NO_COMMENT, _SUFFIX_WITH_COMMENT } from "./FeatureInplaceConstants.ts";
@@ -91,76 +92,38 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 
 	}
 
-	private replaceMarkersRecursive( node: Node, rlevel: number = 0 ) : Node[] {
-		
-		if ( node.instanceOf( HTMLElement ) ){
-			for( const n of Array.from(node.childNodes) ){
-				const childNodes = this.replaceMarkersRecursive( n, rlevel+1 );
-				n.replaceWith( ...childNodes );
-			}
-			return [node];
-		}
-
-		if ( node.instanceOf(Text) ){
-			if ( node.parentElement?.closest('.meld-encrypt-skip-marker-replace') ){
-				return [node];
-			}
-
-			const text = node.textContent;
-
-			if ( !text.contains( '🔐' ) ){
-				return [node];
-			}
-
-			const reInplaceMatcher = /🔐(.*?)🔐/g;
-
-			const splits = text.split( reInplaceMatcher );
-			
-			const nodes : Node[] = [];
-
-			for (let i = 0; i < splits.length; i++) {
-				const t = splits[i];
-				if (  i % 2 != 0 ){
-					// odd indexes have indicators
-					const node = createSpan({
-						cls: 'meld-encrypt-inline-reading-marker',
-						text: '🔐',
-						attr: {
-							'data-meld-encrypt-encrypted' : `🔐${t}🔐`
-						}
-					})
-					nodes.push( node );
-				} else {
-					nodes.push( new Text( t ) );
-				}
-			}
-
-			return nodes;
-
-		}
-
-		return [node];
+	private processEncryptedCodeBlockProcessor(el: HTMLElement, ctx: MarkdownPostProcessorContext){
+		replaceEncryptedText(el, (marker, encryptedText) => {
+			marker.onClickEvent(() => {
+				const decryptable = new FeatureInplaceTextAnalysis(encryptedText).decryptable;
+				this.runModalAction(async () => this.handleReadingIndicatorClick(
+					ctx.sourcePath,
+					decryptable && await this.findSourceDecryptable(ctx.sourcePath, decryptable)
+				));
+			});
+		});
 	}
 
-	private async processEncryptedCodeBlockProcessor(el: HTMLElement, ctx: MarkdownPostProcessorContext){
-		const replacementNodes = this.replaceMarkersRecursive(el);
-		el.replaceWith( ...replacementNodes );
-		const markers: HTMLElement[] = [];
-		for (const n of replacementNodes) {
-			this.collectInlineReadingMarkers(n, markers);
+	/** The encrypted text as written in the note. Rendering drops formatting characters from labels and hints. */
+	private async findSourceDecryptable(path: string, decryptable: Decryptable): Promise<Decryptable> {
+		const file = this.plugin.app.vault.getAbstractFileByPath(path);
+		const sources = this.plugin.app.workspace.getLeavesOfType('markdown')
+			.map(leaf => leaf.view)
+			.filter(view => view instanceof MarkdownView && view.file?.path === path)
+			.map(view => (view as MarkdownView).editor.getValue());
+		if (file instanceof TFile) {
+			sources.push(await this.plugin.app.vault.read(file));
 		}
-		this.bindReadingIndicatorEventHandlers(ctx.sourcePath, markers);
-	}
-
-	private collectInlineReadingMarkers(node: Node, out: HTMLElement[]): void {
-		if (node.instanceOf(HTMLElement)) {
-			if (node.classList.contains('meld-encrypt-inline-reading-marker')) {
-				out.push(node);
-			}
-			for (const c of Array.from(node.childNodes)) {
-				this.collectInlineReadingMarkers(c, out);
+		// "==" at the end may have been taken for highlighting
+		const base64CipherText = decryptable.base64CipherText.replace(/=+$/, '');
+		for (const source of sources) {
+			const range = this.resolveCipherInnerOffsets(source, { ...decryptable, base64CipherText });
+			const original = range && new FeatureInplaceTextAnalysis(source.slice(range.lo, range.hi)).decryptable;
+			if (original) {
+				return original;
 			}
 		}
+		return decryptable;
 	}
 
 	private renderEncryptFenceBlock(
@@ -186,17 +149,13 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 
 		if (analysis.canDecrypt && analysis.decryptable != null) {
 			el.toggleClass('meld-encrypt-fence-hidden', !analysis.decryptable.showInReadingView);
-			const details = el.createEl('details', { cls: 'meld-encrypt-fenced-details' });
-			details.createEl('summary', { cls: 'meld-encrypt-fenced-summary', text: 'ENCRYPTED DATA' });
-			const body = details.createDiv({ cls: 'meld-encrypt-fenced-body' });
-			body.createEl('pre', { cls: 'meld-encrypt-fenced-cipher', text: innerTrim });
-			const actions = el.createDiv({ cls: 'meld-encrypt-fenced-actions' });
-			const btn = actions.createEl('button', { text: 'Decrypt', cls: 'mod-cta meld-encrypt-fenced-decrypt-btn' });
 			const decryptable = analysis.decryptable;
-			btn.onClickEvent((ev) => {
+			const marker = createEncryptedMarker(innerTrim);
+			marker.onClickEvent((ev) => {
 				ev.preventDefault();
 				void this.handleReadingIndicatorClick(path, decryptable, innerTrim);
 			});
+			el.createDiv({ cls: 'meld-encrypt-fenced-marker' }).append(marker);
 			return;
 		}
 
@@ -514,28 +473,6 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			start: editor.offsetToPos(span.start),
 			end: editor.offsetToPos(span.end),
 		};
-	}
-
-	private bindReadingIndicatorEventHandlers( sourcePath: string, elements: Iterable<HTMLElement> ){
-		for (const el of elements) {
-			const htmlEl = el;
-			if ( htmlEl == null ){
-				return;
-			}
-			
-			htmlEl.onClickEvent( async (ev) => {
-				const targetEl = ev.target as HTMLElement;
-				if ( targetEl == null ){
-					return;
-				}
-				const encryptedText = targetEl.dataset['meldEncryptEncrypted'] as string;
-				if ( encryptedText == null ){
-					return;
-				}
-				const selectionAnalysis = new FeatureInplaceTextAnalysis( encryptedText );
-				await this.handleReadingIndicatorClick( sourcePath, selectionAnalysis.decryptable );
-			});
-		}
 	}
 
 	private async handleReadingIndicatorClick( path: string, decryptable?:Decryptable, cipherLine?: string ){
