@@ -350,6 +350,32 @@ describe('mdenc CLI tool', () => {
 		});
 	});
 
+	describe('labels and encrypt blocks', () => {
+		const cipher = (text: string) => new CryptoHelperV3().encryptToBase64(text, 'pw');
+
+		it('decrypts labeled text and replaces encrypt blocks as a whole', async () => {
+			const dir = path.join(tmpDir, 'fork');
+			fs.mkdirSync(dir);
+			const visible = async (text: string, parts = '') => `${_PREFIX_C_VISIBLE}${parts}${await cipher(text)}${_SUFFIX_NO_COMMENT}`;
+			const hidden = async (text: string) => `${_PREFIX_C}🏷️Hidden🏷️${await cipher(text)}${_SUFFIX_WITH_COMMENT}`;
+			fs.writeFileSync(path.join(dir, 'note.md'), [
+				`a ${await visible('one', '🏷️My bank🏷️💡pet💡')} b`, '',
+				'```encrypt', await visible('two\nlines'), '```', '', '',
+				'~~~meld-encrypted', await hidden('three'), '~~~',
+				'```js', await visible('four'), '```',
+				'```encrypt', 'not encrypted yet', '```',
+			].join('\n'));
+
+			const tested = runMdenc('test --pw pw', dir).stdout;
+			expect(tested).toContain('line 1, pos 3, label "My bank", password #1');
+			expect(tested).toContain('line 4, pos 1, password #1');
+			runMdenc('decrypt --pw pw --outdir out', dir);
+			expect(fs.readFileSync(path.join(dir, 'out', 'note.md'), 'utf8')).toBe(
+				'a one b\n\ntwo\nlines\n\n\nthree\n```js\nfour\n```\n```encrypt\nnot encrypted yet\n```'
+			);
+		});
+	});
+
 	describe('decrypt command', () => {
 		it('should decrypt whole-note to .md file', async () => {
 			const dir = path.join(tmpDir, 'decrypt-wholenote');

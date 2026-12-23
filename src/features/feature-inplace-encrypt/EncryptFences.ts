@@ -1,4 +1,4 @@
-import { MELD_ENCRYPT_FENCE_LANG, MELD_ENCRYPT_FENCE_LANG_LEGACY } from './FeatureInplaceConstants.ts';
+import { MELD_ENCRYPT_BLOCK_HEADER, MELD_ENCRYPT_FENCE_LANG, MELD_ENCRYPT_FENCE_LANG_LEGACY } from './FeatureInplaceConstants.ts';
 
 export type EncryptFence = { start: number; innerStart: number; inner: string; end: number };
 type CodeFence = EncryptFence & { isEncrypt: boolean; isClosed: boolean };
@@ -48,4 +48,10 @@ export function findCodeFences(full: string): CodeFence[] {
 /** Every closed `encrypt` block in the note. */
 export function findEncryptFences(full: string): EncryptFence[] {
 	return findCodeFences(full).filter(fence => fence.isEncrypt && fence.isClosed);
+}
+
+/** Start of the block, including the header line that older blocks have above them. */
+export function getFenceStart(full: string, fence: EncryptFence): number {
+	const header = full.slice(0, fence.start).match(new RegExp(`${MELD_ENCRYPT_BLOCK_HEADER}\\s*\\n$`, 'i'));
+	return header?.index ?? fence.start;
 }

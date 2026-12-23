@@ -9,12 +9,12 @@ import { UiHelper } from "../../services/UiHelper.ts";
 import { SessionPasswordService } from "../../services/SessionPasswordService.ts";
 import { CryptoHelperFactory } from "../../services/CryptoHelperFactory.ts";
 import { Decryptable } from "./Decryptable.ts";
-import { EncryptFence, findEncryptFences } from './EncryptFences.ts';
+import { EncryptFence, findEncryptFences, getFenceStart } from './EncryptFences.ts';
 import { encryptedMarkerExtension } from './EncryptedMarkerExtension.ts';
 import { applyMarkerStyle, createEncryptedMarker, replaceEncryptedText } from './EncryptedMarker.ts';
 import { getInlineHintError, getInlineLabelError } from './InlineHintValidation.ts';
 import { FeatureInplaceTextAnalysis } from "./featureInplaceTextAnalysis.ts";
-import { ENCRYPTED_ICON, MELD_ENCRYPT_BLOCK_HEADER, MELD_ENCRYPT_FENCE_LANG, MELD_ENCRYPT_FENCE_LANG_LEGACY, _HINT, _LABEL, _PREFIXES, _PREFIX_ENCODE_DEFAULT, _PREFIX_ENCODE_DEFAULT_VISIBLE, _SUFFIXES, _SUFFIX_NO_COMMENT, _SUFFIX_WITH_COMMENT } from "./FeatureInplaceConstants.ts";
+import { ENCRYPTED_ICON, MELD_ENCRYPT_FENCE_LANG, MELD_ENCRYPT_FENCE_LANG_LEGACY, _HINT, _LABEL, _PREFIXES, _PREFIX_ENCODE_DEFAULT, _PREFIX_ENCODE_DEFAULT_VISIBLE, _SUFFIXES, _SUFFIX_NO_COMMENT, _SUFFIX_WITH_COMMENT } from "./FeatureInplaceConstants.ts";
 
 type EditorCipherContext = { editor: Editor; innerStart: EditorPosition; innerEnd: EditorPosition };
 
@@ -442,8 +442,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		if (fence == null) {
 			return { start: innerLo, end: innerHi };
 		}
-		const header = full.slice(0, fence.start).match(new RegExp(`${MELD_ENCRYPT_BLOCK_HEADER}\\s*\\n$`, 'i'));
-		return { start: header?.index ?? fence.start, end: fence.end };
+		return { start: getFenceStart(full, fence), end: fence.end };
 	}
 
 	private expandMeldEncryptedFenceIfAny(

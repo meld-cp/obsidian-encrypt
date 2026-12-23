@@ -1,3 +1,4 @@
+import { findEncryptFences } from '../features/feature-inplace-encrypt/EncryptFences.ts';
 import { FeatureInplaceTextAnalysis } from '../features/feature-inplace-encrypt/featureInplaceTextAnalysis.ts';
 import { CryptoHelperFactory } from '../services/CryptoHelperFactory.ts';
 import { FileDataHelper, JsonFileEncoding } from '../services/FileDataHelper.ts';
@@ -5,6 +6,11 @@ import { decodeInlineV3 } from '../services/CryptoHelperV3.ts';
 
 export class OfflineDecrypt {
 	public async decrypt(content: string, password: string): Promise<string | null> {
+		// A whole encrypt block may be pasted, including its fences
+		const fences = findEncryptFences(content.trim());
+		if (fences.length === 1 && fences[0].start === 0 && fences[0].end === content.trim().length) {
+			content = fences[0].inner.trim();
+		}
 		const analysis = new FeatureInplaceTextAnalysis(content);
 		if (analysis.hasEncryptedPrefix) {
 			if (!analysis.decryptable) return null;
