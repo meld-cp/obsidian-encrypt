@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TFile } from 'obsidian';
 import type { Editor, EditorPosition } from 'obsidian';
 import type MeldEncrypt from '../../../src/main.ts';
+import PasswordModal from '../../../src/features/feature-inplace-encrypt/PasswordModal.ts';
 import DecryptModal from '../../../src/features/feature-inplace-encrypt/DecryptModal.ts';
 import FeatureInplaceEncrypt from '../../../src/features/feature-inplace-encrypt/FeatureInplaceEncrypt.ts';
 import type { Decryptable } from '../../../src/features/feature-inplace-encrypt/Decryptable.ts';
@@ -13,11 +14,14 @@ vi.mock('obsidian', () => ({
 	MarkdownView: class {},
 	Modal: class { titleEl = { setText() {} }; open() {} },
 	Setting: class {},
+	TextComponent: class {},
+	Platform: {},
 	TFile: class {},
 	normalizePath: (path: string) => path,
 }));
 
 type InlineActions = {
+	handleEncryptFencePlaintextClick(path: string, innerTrimmed: string): Promise<void>;
 	getRangeToEncrypt(full: string, start: number, end: number): { start: number; end: number };
 	encryptSelection(editor: Editor, value: { text: string; hint: string }, password: string, start: EditorPosition, end: EditorPosition, visible: boolean): Promise<boolean>;
 	decryptSelection(editor: Editor, value: Decryptable, password: string, start: EditorPosition, end: EditorPosition): Promise<boolean>;
@@ -53,6 +57,8 @@ describe('spacing around encrypted blocks', () => {
 		cipher = `🔐γ ${await CryptoHelperFactory.BuildDefault().encryptToBase64('secret', 'pw')} 🔐`;
 		const note = new TFile();
 		const feature = new FeatureInplaceEncrypt();
+		feature.pluginSettings = { rememberPassword: false, confirmPassword: false } as FeatureInplaceEncrypt['pluginSettings'];
+		feature.featureSettings = { showMarkerWhenReadingDefault: true, expandToWholeLines: false, markerSearchLimit: 10000 };
 		feature.plugin = { app: {
 			vault: {
 				getAbstractFileByPath: () => note,
@@ -151,6 +157,35 @@ describe('spacing around encrypted blocks', () => {
 		const full = input.replace(/[{}]/g, '');
 		const range = actions.getRangeToEncrypt(full, start, end);
 		expect(full.slice(0, range.start) + '[' + full.slice(range.start, range.end) + ']' + full.slice(range.end)).toBe(expected);
+	});
+
+	async function encryptTyped(note: string, body: string) {
+		let form: PasswordModal | undefined;
+		vi.spyOn(PasswordModal.prototype, 'open').mockImplementation(function (this: PasswordModal) { form = this; });
+		file = note;
+		await actions.handleEncryptFencePlaintextClick('note.md', body.trim());
+		Object.assign(form!, { resultConfirmed: true, resultPassword: 'pw', resultHint: '', resultShowInReadingView: true });
+		form!.onClose();
+		await vi.waitFor(() => expect(file).not.toBe(note));
+		cipher = file.match(cipherPattern)![0];
+		const value = new FeatureInplaceTextAnalysis(cipher).decryptable!;
+		return { note: file.replace(cipherPattern, 'CIPHER'), text: await CryptoHelperFactory.BuildFromDecryptableOrThrow(value).decryptFromBase64(value.base64CipherText, 'pw') };
+	}
+
+	it.each([
+		['````', 'a\n```js\ncode\n```\nb'],
+		['`````', '````\nx\n````'],
+		['~~~', 'a\n```js\ncode\n```'],
+	])('encrypts and decrypts a whole block typed with %s', async (fence, body) => {
+		const result = await encryptTyped(`above\n\n${fence}encrypt\n${body}\n${fence}\n\n\nbelow`, body);
+		expect(result).toEqual({ note: `above\n\n${block('CIPHER')}\n\n\nbelow`, text: body });
+		expect(await inFile(`above\n\n${fence}encrypt\n${cipher}\n${fence}\n\n\nbelow`, 'decryptInPlace')).toBe(`above\n\n${body}\n\n\nbelow`);
+	});
+
+	it('ignores an example of an encrypt block inside another code block', async () => {
+		const example = '````md\n```encrypt\nsecret\n```\n````\n\n';
+		const result = await encryptTyped(`${example}${block('secret')}`, 'secret');
+		expect(result.note).toBe(`${example}${block('CIPHER')}`);
 	});
 
 	it.each(['🔐β ', '%%🔐β '])('replaces only the encrypted part of a line that uses the older marker %s', async prefix => {

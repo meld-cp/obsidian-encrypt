@@ -13,6 +13,7 @@ import { getInlineHintError } from './InlineHintValidation.ts';
 import { FeatureInplaceTextAnalysis } from "./featureInplaceTextAnalysis.ts";
 import { ENCRYPTED_ICON, MELD_ENCRYPT_BLOCK_HEADER, MELD_ENCRYPT_FENCE_LANG, MELD_ENCRYPT_FENCE_LANG_LEGACY, _HINT, _PREFIXES, _PREFIX_ENCODE_DEFAULT, _PREFIX_ENCODE_DEFAULT_VISIBLE, _SUFFIXES, _SUFFIX_NO_COMMENT, _SUFFIX_WITH_COMMENT } from "./FeatureInplaceConstants.ts";
 
+type EncryptFence = { start: number; innerStart: number; inner: string; end: number };
 type EditorCipherContext = { editor: Editor; innerStart: EditorPosition; innerEnd: EditorPosition };
 
 enum EncryptOrDecryptMode{
@@ -245,74 +246,43 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		return full.slice(start, end).match(/\r?\n$/)?.[0] ?? '';
 	}
 
-	private findMeldEncryptedFenceBounds(
-		full: string,
-		innerLo: number,
-		innerHi: number
-	): { start: number; end: number } | null {
-		for (const lang of [MELD_ENCRYPT_FENCE_LANG, MELD_ENCRYPT_FENCE_LANG_LEGACY]) {
-			const b = this.tryFindFenceBoundsForLang(lang, full, innerLo, innerHi);
-			if (b) {
-				return b;
-			}
-		}
-		return null;
-	}
-
-	private tryFindFenceBoundsForLang(
-		lang: string,
-		full: string,
-		innerLo: number,
-		innerHi: number
-	): { start: number; end: number } | null {
-		const fenceOpen = '```' + lang;
-		const before = full.slice(0, innerLo);
-
-		let openLineStart = -1;
-		let contentStart = -1;
-		let searchIdx = before.length;
-		while (searchIdx >= 0) {
-			const found = before.lastIndexOf(fenceOpen, searchIdx);
-			if (found < 0) {
-				return null;
-			}
-			const lineStart = found === 0 ? 0 : before.lastIndexOf('\n', found - 1) + 1;
-			if (found !== lineStart) {
-				searchIdx = found - 1;
+	/**
+	 * Every closed `encrypt` block in the note. Follows the Markdown rule that a block ends at a fence of the same
+	 * character that is at least as long as the opening one, so longer fences can hold other code blocks.
+	 * `end` includes the line break after the closing fence.
+	 */
+	private findEncryptFences(full: string): EncryptFence[] {
+		const fences: EncryptFence[] = [];
+		let open: { fence: string; isEncrypt: boolean; start: number; innerStart: number } | null = null;
+		let offset = 0;
+		for (const line of full.split('\n')) {
+			const lineStart = offset;
+			const lineEnd = Math.min(lineStart + line.length + 1, full.length);
+			offset = lineStart + line.length + 1;
+			if (open == null) {
+				const opening = line.match(/^( {0,3})(`{3,}(?=[^`]*$)|~{3,})\s*(.*?)\s*$/);
+				if (opening) {
+					const [, indent, fence, lang] = opening;
+					open = {
+						fence,
+						isEncrypt: indent === '' && [MELD_ENCRYPT_FENCE_LANG, MELD_ENCRYPT_FENCE_LANG_LEGACY].includes(lang),
+						start: lineStart,
+						innerStart: lineEnd,
+					};
+				}
 				continue;
 			}
-			const afterOpen = before.slice(found + fenceOpen.length);
-			const nl = afterOpen.match(/^\s*\r?\n/);
-			if (!nl) {
-				searchIdx = found - 1;
+			const closing = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/)?.[1];
+			if (closing == null || !closing.startsWith(open.fence)) {
 				continue;
 			}
-			contentStart = found + fenceOpen.length + nl[0].length;
-			openLineStart = lineStart;
-			break;
-		}
-		if (contentStart < 0 || innerLo < contentStart) {
-			return null;
-		}
-
-		const afterInner = full.slice(innerHi);
-		const closeM = afterInner.match(/^\r?\n\s*```[ \t]*(?:\r?\n|$)/);
-		if (!closeM) {
-			return null;
-		}
-		const end = innerHi + closeM.index! + closeM[0].length;
-
-		let start = openLineStart;
-		const pre = full.slice(0, openLineStart);
-		const marker = MELD_ENCRYPT_BLOCK_HEADER;
-		const li = pre.lastIndexOf(marker);
-		if (li >= 0) {
-			const tail = pre.slice(li);
-			if (/^ENCRYPTED DATA:\s*\r?\n(?:\s*\r?\n)*$/i.test(tail)) {
-				start = li;
+			if (open.isEncrypt) {
+				const inner = full.slice(open.innerStart, lineStart).replace(/\r?\n$/, '');
+				fences.push({ start: open.start, innerStart: open.innerStart, inner, end: lineEnd });
 			}
+			open = null;
 		}
-		return { start, end };
+		return fences;
 	}
 
 	/** Match fence body across \\r\\n vs \\n and outer trim (preview vs editor). */
@@ -320,43 +290,15 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		return s.replace(/\r\n/g, '\n').trim();
 	}
 
-	/** Full ```encrypt|meld-encrypted … ``` range in source string. */
+	/** Block whose text matches the one shown in the preview. */
 	private findPlainEncryptFenceBlockRange(full: string, innerTrimmed: string): { blockStart: number; blockEnd: number; plainInner: string } | null {
 		const target = this.normalizeEncryptFenceInner(innerTrimmed);
-		for (const lang of [MELD_ENCRYPT_FENCE_LANG, MELD_ENCRYPT_FENCE_LANG_LEGACY]) {
-			const token = '```' + lang;
-			let searchFrom = 0;
-			while (searchFrom < full.length) {
-				const openIdx = full.indexOf(token, searchFrom);
-				if (openIdx < 0) {
-					break;
-				}
-				const lineStart = openIdx === 0 ? 0 : full.lastIndexOf('\n', openIdx - 1) + 1;
-				if (openIdx !== lineStart) {
-					searchFrom = openIdx + 1;
-					continue;
-				}
-				const afterOpen = full.slice(openIdx + token.length).match(/^\s*\r?\n/);
-				if (!afterOpen) {
-					searchFrom = openIdx + 1;
-					continue;
-				}
-				const innerStart = openIdx + token.length + afterOpen[0].length;
-				const closeM = full.slice(innerStart).match(/\r?\n\s*```[ \t]*(?:\r?\n|$)/);
-				if (!closeM) {
-					return null;
-				}
-				const innerEnd = innerStart + closeM.index!;
-				const plainInner = full.slice(innerStart, innerEnd);
-				if (this.normalizeEncryptFenceInner(plainInner) !== target) {
-					searchFrom = innerStart;
-					continue;
-				}
-				const blockEnd = innerStart + closeM.index! + closeM[0].length;
-				return { blockStart: openIdx, blockEnd, plainInner };
-			}
+		const fence = this.findEncryptFences(full).find(f => this.normalizeEncryptFenceInner(f.inner) === target);
+		if (fence == null) {
+			return null;
 		}
-		return null;
+		const plainInner = fence.inner.replace(/^(?:[ \t]*\r?\n)+/, '').replace(/(?:\r?\n[ \t]*)+$/, '');
+		return { blockStart: fence.start, blockEnd: fence.end, plainInner };
 	}
 
 	/**
@@ -503,65 +445,20 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		return { lo: lineStart, hi };
 	}
 
-	/**
-	 * Expand replacement span to include ```encrypt … ``` when strict innerHi→closing-fence check fails
-	 * (e.g. line length / whitespace mismatch).
-	 */
-	private findEncryptFenceContainingCipher(
-		full: string,
-		innerLo: number,
-		innerHi: number
-	): { start: number; end: number } | null {
-		for (const lang of [MELD_ENCRYPT_FENCE_LANG, MELD_ENCRYPT_FENCE_LANG_LEGACY]) {
-			const token = '```' + lang;
-			let searchIdx = innerLo;
-			while (searchIdx >= 0) {
-				const openIdx = full.lastIndexOf(token, searchIdx);
-				if (openIdx < 0) {
-					break;
-				}
-				const lineStart = openIdx === 0 ? 0 : full.lastIndexOf('\n', openIdx - 1) + 1;
-				if (openIdx !== lineStart) {
-					searchIdx = openIdx - 1;
-					continue;
-				}
-				const afterOpen = full.slice(openIdx + token.length).match(/^\s*\r?\n/);
-				if (!afterOpen) {
-					searchIdx = openIdx - 1;
-					continue;
-				}
-				const contentStart = openIdx + token.length + afterOpen[0].length;
-				const closeM = full.slice(contentStart).match(/\r?\n\s*```[ \t]*(?:\r?\n|$)/);
-				if (!closeM) {
-					searchIdx = openIdx - 1;
-					continue;
-				}
-				const contentEnd = contentStart + closeM.index!;
-				const blockEnd = contentStart + closeM.index! + closeM[0].length;
-				const overlaps = innerLo < contentEnd && innerHi > contentStart;
-				if (overlaps) {
-					return { start: openIdx, end: blockEnd };
-				}
-				searchIdx = openIdx - 1;
-			}
-		}
-		return null;
-	}
-
+	/** Widen the encrypted text's range to the `encrypt` block around it, if there is one. */
 	private resolveDecryptFenceReplaceOffsets(
 		full: string,
 		innerLo: number,
 		innerHi: number
 	): { start: number; end: number } {
-		const classic = this.findMeldEncryptedFenceBounds(full, innerLo, innerHi);
-		if (classic != null) {
-			return { start: classic.start, end: classic.end };
+		const fence = this.findEncryptFences(full).find(
+			f => innerLo < f.innerStart + f.inner.length && innerHi > f.innerStart
+		);
+		if (fence == null) {
+			return { start: innerLo, end: innerHi };
 		}
-		const contain = this.findEncryptFenceContainingCipher(full, innerLo, innerHi);
-		if (contain != null) {
-			return { start: contain.start, end: contain.end };
-		}
-		return { start: innerLo, end: innerHi };
+		const header = full.slice(0, fence.start).match(new RegExp(`${MELD_ENCRYPT_BLOCK_HEADER}\\s*\\n$`, 'i'));
+		return { start: header?.index ?? fence.start, end: fence.end };
 	}
 
 	private expandMeldEncryptedFenceIfAny(
