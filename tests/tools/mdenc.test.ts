@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { CryptoHelperV3 } from '../../src/services/CryptoHelperV3.ts';
 import { CryptoHelper2304 } from '../../src/services/CryptoHelper2304.ts';
 import { CryptoHelper } from '../../src/services/CryptoHelper.ts';
@@ -22,7 +22,7 @@ import {
 	_HINT,
 } from '../../src/features/feature-inplace-encrypt/FeatureInplaceConstants.ts';
 
-const MDENC = `node ${path.join(process.cwd(), 'tools', 'mdenc.mjs')}`;
+const MDENC = path.join(process.cwd(), 'tools', 'mdenc.mjs');
 
 let tmpDir: string;
 
@@ -50,13 +50,15 @@ async function encryptWholeNote(plaintext: string, password: string): Promise<st
 	return JsonFileEncoding.encode(fileData);
 }
 
-function runMdenc(args: string, cwd: string, expectSuccess = true): { stdout: string; stderr: string; status: number } {
+/** Runs without a shell, so that spaces and special characters in paths need no escaping. Quotes in `args` group words. */
+function runMdenc(args: string, cwd: string, expectSuccess = true, script = MDENC): { stdout: string; stderr: string; status: number } {
 	try {
-		const stdout = execSync(`${MDENC} ${args}`, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+		const argv = (args.match(/"[^"]*"|\S+/g) ?? []).map(arg => arg.replace(/^"(.*)"$/, '$1'));
+		const stdout = execFileSync(process.execPath, [script, ...argv], { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
 		return { stdout, stderr: '', status: 0 };
 	} catch (err: unknown) {
 		const e = err as { message?: string; code?: string; syscall?: string; signal?: string | null; stdout?: string; stderr?: string; status?: number | null };
-		const command = `${MDENC} ${args}`;
+		const command = `${script} ${args}`;
 		const details = [e.message, e.code && `code=${e.code}`, e.syscall && `syscall=${e.syscall}`, e.signal && `signal=${e.signal}`, e.stderr, e.stdout].filter(Boolean).join('\n');
 		if (e.code || e.signal || typeof e.status !== 'number' || e.status === 0) {
 			throw new Error(`Failed to launch or complete command: ${command}\nWorking directory: ${cwd}\n${details}`);
@@ -347,6 +349,23 @@ describe('mdenc CLI tool', () => {
 
 			const { stdout } = runMdenc('test --passwords pw', dir);
 			expect(stdout).toContain('PASSED');
+		});
+	});
+
+	describe('folder and file names', () => {
+		it.each(['my pc', "someone's pc", 'a & b (1)', '100% #1 [x]', 'José 日本 🔐', '$HOME `x` ^!;,=+'])('works in a folder named %j', async name => {
+			const vault = path.join(tmpDir, name, 'vault');
+			fs.mkdirSync(path.join(vault, name), { recursive: true });
+			const script = path.join(tmpDir, name, 'mdenc.mjs');
+			fs.copyFileSync(MDENC, script);
+			const note = path.join(name, `${name}.md`);
+			fs.writeFileSync(path.join(vault, note), `a ${await encryptInPlace('secret', 'pw', 3)} b`);
+
+			expect(JSON.parse(runMdenc('list --format json', vault, true, script).stdout)[0].relativePath).toBe(`.${path.sep}${note}`);
+			expect(runMdenc('test --pw pw', vault, true, script).stdout).toContain('PASSED');
+			const outDir = path.join(tmpDir, `out ${name}`);
+			runMdenc(`decrypt --pw pw --outdir "${outDir}"`, vault, true, script);
+			expect(fs.readFileSync(path.join(outDir, note), 'utf8')).toBe('a secret b');
 		});
 	});
 
