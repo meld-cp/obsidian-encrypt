@@ -6,6 +6,8 @@ import DecryptModal from '../../../src/features/feature-inplace-encrypt/DecryptM
 import FeatureInplaceEncrypt from '../../../src/features/feature-inplace-encrypt/FeatureInplaceEncrypt.ts';
 import type { Decryptable } from '../../../src/features/feature-inplace-encrypt/Decryptable.ts';
 import { FeatureInplaceTextAnalysis } from '../../../src/features/feature-inplace-encrypt/featureInplaceTextAnalysis.ts';
+import PluginPasswordModal from '../../../src/PluginPasswordModal.ts';
+import { SessionPasswordService } from '../../../src/services/SessionPasswordService.ts';
 import { CryptoHelperFactory } from '../../../src/services/CryptoHelperFactory.ts';
 
 const ui = vi.hoisted(() => ({
@@ -34,6 +36,8 @@ vi.mock('obsidian', () => {
 	}
 	return {
 		Notice: vi.fn(),
+		Platform: {},
+		TextComponent: class {},
 		MarkdownView: class {},
 		TFile: class {},
 		normalizePath: (path: string) => path,
@@ -126,7 +130,7 @@ describe('decrypted text popup modes', () => {
 
 		expect(ui.textarea?.value).toBe(text);
 		expect(ui.textarea?.inputEl.readOnly).toBe(false);
-		expect(ui.buttons.map(button => button.label)).toEqual(['Decrypt in-place', 'Copy', 'Save']);
+		expect(ui.buttons.map(button => button.label)).toEqual(['Decrypt in-place', 'Change password', 'Copy', 'Save']);
 		ui.modal!.close();
 		expect(await reading).toBe(true);
 		expect(ui.modal?.save).toBe(false);
@@ -153,7 +157,7 @@ describe('decrypted text popup modes', () => {
 		await vi.waitFor(() => expect(ui.modal).not.toBeNull());
 
 		expect(ui.textarea?.inputEl.readOnly).toBe(false);
-		expect(ui.buttons.map(button => button.label)).toEqual(['Decrypt in-place', 'Copy', 'Save']);
+		expect(ui.buttons.map(button => button.label)).toEqual(['Decrypt in-place', 'Change password', 'Copy', 'Save']);
 		const editedText = 'edited café 🥑\nsecond line';
 		ui.textarea!.value = editedText;
 		click('Save');
@@ -203,6 +207,29 @@ describe('decrypted text popup modes', () => {
 		expect(log).toHaveBeenCalledWith('Failed to process inline encryption dialog', failure);
 		expect(replaceSelection).not.toHaveBeenCalled();
 		expect(ui.modal?.text).toBe('unsaved edit');
+	});
+
+	it('changes the password and hint', async () => {
+		const cache = vi.spyOn(SessionPasswordService, 'putByPath');
+		const ask = vi.spyOn(PluginPasswordModal.prototype, 'openAsync');
+		encrypted.label = 'Bank';
+		void actions.decryptSelection(editor, encrypted, 'pw', start, end);
+		await vi.waitFor(() => expect(ui.modal).not.toBeNull());
+
+		ask.mockRejectedValueOnce(new Error('cancelled'));
+		await click('Change password');
+		expect(ui.closed).toBe(0);
+		expect(replaceSelection).not.toHaveBeenCalled();
+
+		ask.mockResolvedValueOnce({ password: 'new pw', hint: 'new hint' });
+		await click('Change password');
+		await vi.waitFor(() => expect(Notice).toHaveBeenCalledWith('Password changed'));
+		const saved = new FeatureInplaceTextAnalysis(payload).decryptable!;
+		expect(saved).toMatchObject({ hint: 'new hint', label: 'Bank', showInReadingView: true });
+		const crypto = CryptoHelperFactory.BuildFromDecryptableOrThrow(saved);
+		expect(await crypto.decryptFromBase64(saved.base64CipherText, 'new pw')).toBe(text);
+		expect(await crypto.decryptFromBase64(saved.base64CipherText, 'pw')).toBeNull();
+		expect(cache).not.toHaveBeenCalled(); // no active note in this test
 	});
 
 	it('keeps decrypt-in-place available from the editor', async () => {

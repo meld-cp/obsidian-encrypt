@@ -5,6 +5,7 @@ import MeldEncrypt from "../../main.ts";
 import { IMeldEncryptPluginSettings } from "../../settings/MeldEncryptPluginSettings.ts";
 import { IFeatureInplaceEncryptSettings, MarkerStyle } from "./IFeatureInplaceEncryptSettings.ts";
 import PasswordModal from "./PasswordModal.ts";
+import PluginPasswordModal from '../../PluginPasswordModal.ts';
 import { UiHelper } from "../../services/UiHelper.ts";
 import { SessionPasswordService } from "../../services/SessionPasswordService.ts";
 import { CryptoHelperFactory } from "../../services/CryptoHelperFactory.ts";
@@ -504,15 +505,9 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			return;
 		}
 
-		if ( await this.showDecryptedResultForPassword( path, decryptable, pw, cipherLine ) ){
-			SessionPasswordService.putByPath(
-				{
-					password: pw,
-					hint: decryptable.hint
-				},
-				path
-			);
-		}else{
+		// Remember the password before the popup opens, because it can be changed there
+		const remember = () => SessionPasswordService.putByPath({ password: pw, hint: decryptable.hint }, path);
+		if ( !await this.showDecryptedResultForPassword( path, decryptable, pw, cipherLine, remember ) ){
 			new Notice('❌ Decryption failed!');
 		}
 
@@ -567,6 +562,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 
 	/** Same Decrypt modal as the editor command (Save / Copy / Decrypt in-place); prefers live editor, else vault. */
 	private async presentDecryptModal(
+		path: string | null,
 		decryptable: Decryptable,
 		password: string,
 		decryptedText: string,
@@ -575,10 +571,23 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 	): Promise<boolean> {
 		return new Promise<boolean>((resolve) => {
 			const decryptModal = new DecryptModal(this.plugin.app, '🔓', decryptedText, decryptable.label);
+			decryptModal.askNewPassword = () => new PluginPasswordModal(
+				this.plugin.app,
+				'Change password',
+				/*isEncrypting*/ true,
+				/*confirmPassword*/ true,
+				{ password, hint: decryptable.hint ?? '' },
+				SessionPasswordService.getLevel() === SessionPasswordService.LevelKeychain
+					? SessionPasswordService.keychainPasswordChangeExplanation : undefined,
+				getInlineHintError
+			).openAsync().catch(() => null);
 			const applyResult = async (): Promise<void> => {
 				if (!decryptModal.decryptInPlace && !decryptModal.save) {
 					return;
 				}
+				const newPassword = decryptModal.newPassword;
+				const savePassword = newPassword?.password ?? password;
+				const saveHint = newPassword?.hint ?? decryptable.hint;
 				const applyEditor = async (): Promise<boolean> => {
 					if (editorApply == null) {
 						return false;
@@ -603,8 +612,8 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 					} else if (decryptModal.save) {
 						await this.encryptSelection(
 							editorApply.editor,
-							{ text: decryptModal.text, hint: decryptable.hint, label: decryptModal.label },
-							password,
+							{ text: decryptModal.text, hint: saveHint, label: decryptModal.label },
+							savePassword,
 							replaceRange.start,
 							replaceRange.end,
 							decryptable.showInReadingView
@@ -623,8 +632,8 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 					} else {
 						const crypto = CryptoHelperFactory.BuildDefault();
 						const encodedText = this.encodeEncryption(
-							await crypto.encryptToBase64(decryptModal.text, password),
-							decryptable.hint ?? '',
+							await crypto.encryptToBase64(decryptModal.text, savePassword),
+							saveHint ?? '',
 							decryptable.showInReadingView,
 							decryptModal.label
 						);
@@ -640,7 +649,12 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 					const usedVault = await applyVault();
 					if (!usedVault) {
 						new Notice('Could not update the note (cipher text not found on disk).');
+						return;
 					}
+				}
+				if (newPassword) {
+					if (path != null) SessionPasswordService.putByPath(newPassword, path);
+					new Notice('Password changed');
 				}
 			};
 			decryptModal.onClose = () => this.runModalAction(async () => {
@@ -667,7 +681,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			active != null
 				? await this.resolveVaultDecryptReplaceRange(active.path, decryptable, undefined)
 				: null;
-		return this.presentDecryptModal(decryptable, password, decryptedText, {
+		return this.presentDecryptModal(active?.path ?? null, decryptable, password, decryptedText, {
 			editor,
 			innerStart: selectionStart,
 			innerEnd: selectionEnd,
@@ -678,7 +692,8 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		vaultPath: string,
 		decryptable: Decryptable,
 		pw: string,
-		cipherLine?: string
+		cipherLine?: string,
+		onDecrypted?: () => void
 	): Promise<boolean> {
 		const crypto =  CryptoHelperFactory.BuildFromDecryptableOrThrow( decryptable );
 
@@ -690,7 +705,8 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 
 		const editorContext = this.resolveEditorCipherRange(vaultPath, decryptable, cipherLine);
 		const vaultApply = await this.resolveVaultDecryptReplaceRange(vaultPath, decryptable, cipherLine);
-		return this.presentDecryptModal(decryptable, pw, decryptedText, editorContext, vaultApply);
+		onDecrypted?.();
+		return this.presentDecryptModal(vaultPath, decryptable, pw, decryptedText, editorContext, vaultApply);
 	}
 
 	private async fetchPasswordFromUser( hint:string ): Promise<string|null|undefined> {
@@ -1232,18 +1248,16 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 
 				} else if ( selectionAnalysis.decryptable ) {
 
-					const decryptSuccess = await this.decryptSelection(
+					await this.decryptSelection(
 						editor,
 						selectionAnalysis.decryptable,
 						pw,
 						finalSelectionStart,
 						finalSelectionEnd,
+						/*silentFailure*/ false,
+						// remember password, before the popup opens because it can be changed there
+						() => SessionPasswordService.putByPath( { password:pw, hint: hint }, activeFile.path )
 					);
-
-					// remember password?
-					if ( decryptSuccess ) {
-						SessionPasswordService.putByPath( { password:pw, hint: hint }, activeFile.path );
-					}
 				
 				}
 			});
@@ -1291,7 +1305,8 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		password: string,
 		selectionStart: EditorPosition,
 		selectionEnd: EditorPosition,
-		silentFailure = false
+		silentFailure = false,
+		onDecrypted?: () => void
 	) : Promise<boolean> {
 
 		const crypto = CryptoHelperFactory.BuildFromDecryptableOrThrow(decryptable);
@@ -1300,6 +1315,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			if (!silentFailure) new Notice('❌ Decryption failed!');
 			return false;
 		}
+		onDecrypted?.();
 		return await this.openDecryptModalForInPlaceEditor(
 			editor,
 			decryptable,

@@ -13,6 +13,7 @@ export default class PluginPasswordModal extends Modal {
 		private confirmPassword: boolean,
 		private defaultPassword: PasswordAndHint | null,
 		private explanation?: string,
+		private validateHint?: (hint: string) => string | null,
 	) {
 		super(app);
 	}
@@ -31,6 +32,7 @@ export default class PluginPasswordModal extends Modal {
 			isEncrypting: this.isEncrypting,
 			confirmPassword: this.confirmPassword,
 			initialValue,
+			validateHint: this.validateHint,
 			focus: initialValue.password ? 'confirmation' : 'password',
 			tabIndexes: { password: 0, confirmation: 1, hint: 2, submit: 99 },
 			onChange: () => this.invalidate(),
