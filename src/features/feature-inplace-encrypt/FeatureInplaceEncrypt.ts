@@ -198,10 +198,14 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		el.createEl('pre', { text: source });
 	}
 
-	/** Wrap the payload in a fence for full[start, end), adding a line break after it only when one is needed. */
+	/** Text to put in place of full[start, end): a block when that covers whole lines, otherwise just the inline marker. */
 	private wrapSelectionEncryptedBlock(encodedPayload: string, full: string, start: number, end: number): string {
-		const replacesLineBreak = this.getTrailingLineBreak(full, start, end).length > 0;
-		const hasTextAfter = end < full.length && !/[\r\n]/.test(full.charAt(end));
+		const lineBreak = this.getTrailingLineBreak(full, start, end);
+		const startsLine = start === 0 || full.charAt(start - 1) === '\n';
+		const endsLine = lineBreak.length > 0 || /^[ \t]*(?:\r?\n|$)/.test(full.slice(end));
+		if (!startsLine || !endsLine) {
+			return encodedPayload + lineBreak;
+		}
 		return (
 			'```'
 			+ MELD_ENCRYPT_FENCE_LANG
@@ -209,7 +213,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			+ encodedPayload
 			+ '\n'
 			+ '```'
-			+ ( replacesLineBreak || hasTextAfter ? '\n' : '' )
+			+ ( lineBreak.length > 0 ? '\n' : '' )
 		);
 	}
 

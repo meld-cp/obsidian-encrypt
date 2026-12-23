@@ -115,10 +115,19 @@ describe('spacing around encrypted blocks', () => {
 		expect(await inEditor(editor.text, 'decryptInPlace')).toBe(`above\nsecret${after}`);
 	});
 
-	it('starts a new line when the encrypted selection is followed by text', async () => {
-		const editor = new BufferEditor('secret and more');
-		await actions.encryptSelection(editor as unknown as Editor, { text: 'secret', hint: '' }, 'pw', at(0), at(6), true);
-		expect(editor.text.replace(cipherPattern, 'CIPHER')).toBe(`${block('CIPHER')}\n and more`);
+	it.each(['[] and more', 'before []', 'before [] after\nnext', '- []\n- other', '> [!note]\n> []\n> other'])('stays inline when only part of a line is encrypted, then saved and decrypted: %j', async layout => {
+		const start = layout.indexOf('[]');
+		const editor = new BufferEditor(layout.replace('[]', 'secret'));
+		await actions.encryptSelection(editor as unknown as Editor, { text: 'secret', hint: '' }, 'pw', at(start), at(start + 6), true);
+		expect(editor.text.replace(cipherPattern, '[]')).toBe(layout);
+
+		for (const run of [inEditor, inFile]) {
+			cipher = editor.text.match(cipherPattern)![0];
+			expect((await run(editor.text, 'save')).replace(cipherPattern, '[]')).toBe(layout);
+			dialog = undefined;
+			expect(await run(editor.text, 'decryptInPlace')).toBe(layout.replace('[]', 'secret'));
+			dialog = undefined;
+		}
 	});
 
 	it.each(['🔐β ', '%%🔐β '])('replaces only the encrypted part of a line that uses the older marker %s', async prefix => {
