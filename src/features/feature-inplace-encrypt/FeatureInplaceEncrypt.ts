@@ -1,4 +1,4 @@
-import { Editor, EditorPosition, MarkdownView, MarkdownPostProcessorContext, MarkdownSectionInformation, normalizePath, Notice, TFile } from "obsidian";
+import { Editor, EditorPosition, MarkdownView, MarkdownPostProcessorContext, normalizePath, Notice, TFile } from "obsidian";
 import DecryptModal from "./DecryptModal.ts";
 import { IMeldEncryptPluginFeature } from "../IMeldEncryptPluginFeature.ts";
 import MeldEncrypt from "../../main.ts";
@@ -10,7 +10,7 @@ import { UiHelper } from "../../services/UiHelper.ts";
 import { PasswordAndHint, SessionPasswordService } from "../../services/SessionPasswordService.ts";
 import { CryptoHelperFactory } from "../../services/CryptoHelperFactory.ts";
 import { Decryptable } from "./Decryptable.ts";
-import { EncryptFence, findEncryptFences, getFenceStart } from './EncryptFences.ts';
+import { findEncryptFences, getFenceStart } from './EncryptFences.ts';
 import { encryptedMarkerExtension } from './EncryptedMarkerExtension.ts';
 import { applyMarkerStyle, createEncryptedMarker, replaceEncryptedText } from './EncryptedMarker.ts';
 import { getInlineHintError, getInlineLabelError } from './InlineHintValidation.ts';
@@ -189,16 +189,6 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		const analysis = new FeatureInplaceTextAnalysis(innerTrim);
 		const path = ctx.sourcePath;
 
-		if (innerTrim.length === 0) {
-			const actions = el.createDiv({ cls: 'meld-encrypt-fenced-actions' });
-			const btn = actions.createEl('button', { text: 'Write secret', cls: 'mod-cta meld-encrypt-fenced-encrypt-btn' });
-			btn.onClickEvent((ev) => {
-				ev.preventDefault();
-				void this.handleEmptyEncryptFenceClick(path, ctx.getSectionInfo(el));
-			});
-			return;
-		}
-
 		if (analysis.canDecrypt && analysis.decryptable != null) {
 			el.toggleClass('meld-encrypt-fence-hidden', !analysis.decryptable.showInReadingView);
 			const decryptable = analysis.decryptable;
@@ -211,21 +201,8 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			return;
 		}
 
-		if (analysis.canEncrypt && innerTrim.length > 0) {
-			const details = el.createEl('details', { cls: 'meld-encrypt-fenced-details' });
-			details.createEl('summary', { cls: 'meld-encrypt-fenced-summary', text: 'Set for Encryption' });
-			const body = details.createDiv({ cls: 'meld-encrypt-fenced-body' });
-			body.createEl('pre', { cls: 'meld-encrypt-fenced-cipher', text: source.replace(/\r\n/g, '\n') });
-			const actions = el.createDiv({ cls: 'meld-encrypt-fenced-actions' });
-			const btn = actions.createEl('button', { text: 'Encrypt', cls: 'mod-cta meld-encrypt-fenced-encrypt-btn' });
-			btn.onClickEvent((ev) => {
-				ev.preventDefault();
-				void this.handleEncryptFencePlaintextClick(path, innerTrim);
-			});
-			return;
-		}
-
-		el.createEl('pre', { text: source });
+		// Only encrypted blocks are special. Anything else is shown as an ordinary code block.
+		el.createEl('pre').createEl('code', { text: source });
 	}
 
 	/**
@@ -250,11 +227,12 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		return { start: start + prefix.length, end };
 	}
 
-	/** Text to put in place of full[start, end): the encrypted text itself, or a block if that range is already one. */
+	/** Text to put in place of full[start, end): the encrypted text itself, or a block if that range is already an encrypted one. */
 	private wrapSelectionEncryptedBlock(encodedPayload: string, full: string, start: number, end: number): string {
 		const lineBreak = this.getTrailingLineBreak(full, start, end);
 		const isBlock = findEncryptFences(full).some(fence =>
-			getFenceStart(full, fence) === start
+			fence.inner.includes(ENCRYPTED_ICON)
+			&& getFenceStart(full, fence) === start
 			&& (end === fence.end || end === fence.end - this.getTrailingLineBreak(full, fence.start, fence.end).length)
 		);
 		if (!isBlock) {
@@ -274,162 +252,6 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 	/** Line break at the end of full[start, end), which has to survive when that range is replaced. */
 	private getTrailingLineBreak(full: string, start: number, end: number): string {
 		return full.slice(start, end).match(/\r?\n$/)?.[0] ?? '';
-	}
-
-	/** Match fence body across \\r\\n vs \\n and outer trim (preview vs editor). */
-	private normalizeEncryptFenceInner(s: string): string {
-		return s.replace(/\r\n/g, '\n').trim();
-	}
-
-	private getLineNumber(full: string, offset: number): number {
-		return full.slice(0, offset).split('\n').length - 1;
-	}
-
-	/** Block whose text matches the one shown in the preview. If several do, the one closest to `line`. */
-	private findPlainEncryptFenceBlockRange(full: string, innerTrimmed: string, line = 0): { blockStart: number; blockEnd: number; plainInner: string } | null {
-		const target = this.normalizeEncryptFenceInner(innerTrimmed);
-		const distance = (f: EncryptFence) => Math.abs(this.getLineNumber(full, f.start) - line);
-		const fence = findEncryptFences(full)
-			.filter(f => this.normalizeEncryptFenceInner(f.inner) === target)
-			.sort((a, b) => distance(a) - distance(b))[0];
-		return fence != null ? { blockStart: fence.start, blockEnd: fence.end, plainInner: fence.inner } : null;
-	}
-
-	/**
-	 * Prefer any open Markdown editor buffer for this file (unsaved text matches preview).
-	 * Same encrypt path as "Encrypt selection": {@link encryptSelection}.
-	 */
-	private findPlainEncryptFenceInOpenEditors(
-		path: string,
-		innerTrimmed: string,
-		line?: number
-	): { editor: Editor; blockStart: EditorPosition; blockEnd: EditorPosition; plainInner: string } | null {
-		const targetPath = normalizePath(path);
-		const leaves = this.plugin.app.workspace.getLeavesOfType('markdown');
-		for (const leaf of leaves) {
-			const view = leaf.view;
-			if (!(view instanceof MarkdownView) || !view.file || normalizePath(view.file.path) !== targetPath) {
-				continue;
-			}
-			if (view.getMode() !== 'source') {
-				continue; // changes to the hidden editor of a reading view are not saved
-			}
-			const editor = view.editor;
-			const range = this.findPlainEncryptFenceBlockRange(editor.getValue(), innerTrimmed, line);
-			if (range != null) {
-				return {
-					editor,
-					blockStart: editor.offsetToPos(range.blockStart),
-					blockEnd: editor.offsetToPos(range.blockEnd),
-					plainInner: range.plainInner,
-				};
-			}
-		}
-		return null;
-	}
-
-	/** Ask for the text in the popup, so that it is only ever written to the note encrypted. */
-	private async handleEmptyEncryptFenceClick(path: string, section: MarkdownSectionInformation | null): Promise<void> {
-		// Make sure the clicked block can be found again before anything is typed
-		const lines = section == null ? [] : findEncryptFences(section.text)
-			.filter(f => f.inner.trim().length === 0)
-			.map(f => this.getLineNumber(section.text, f.start))
-			.filter(line => line >= section.lineStart && line <= section.lineEnd);
-		if (lines.length !== 1) {
-			new Notice('Could not find this block in the note. Blocks inside a list, quote or callout are not supported.');
-			return;
-		}
-		await this.handleEncryptFencePlaintextClick(path, '', lines[0]);
-	}
-
-	/** `emptyBlockLine`: line of the block when it is empty and the popup has to ask for the text. */
-	private async handleEncryptFencePlaintextClick(path: string, innerTrimmed: string, emptyBlockLine?: number): Promise<void> {
-		const file = this.plugin.app.vault.getAbstractFileByPath(path);
-		if (!(file instanceof TFile)) {
-			new Notice('Could not open this note file.');
-			return;
-		}
-
-		const editorHit = this.findPlainEncryptFenceInOpenEditors(path, innerTrimmed, emptyBlockLine);
-
-		let defaultPassword = '';
-		let defaultHint = '';
-		if (this.pluginSettings.rememberPassword) {
-			const guess = await SessionPasswordService.getByPathAsync(path);
-			defaultPassword = guess.password;
-			defaultHint = guess.hint;
-		}
-
-		const confirmPassword = this.pluginSettings.confirmPassword;
-		const pwModal = new PasswordModal(
-			this.plugin.app,
-			true,
-			confirmPassword,
-			this.featureSettings.showMarkerWhenReadingDefault,
-			defaultPassword,
-			defaultHint,
-			/*showTextToEncrypt*/ emptyBlockLine != null
-		);
-
-		pwModal.onClose = () => this.runModalAction(async () => {
-			if (!pwModal.resultConfirmed) {
-				return;
-			}
-			const typedText = pwModal.resultTextToEncrypt ?? '';
-			if (emptyBlockLine != null && typedText.length === 0) {
-				new Notice('No text was entered, so nothing was encrypted.');
-				return;
-			}
-			const pw = pwModal.resultPassword ?? '';
-			const hint = pwModal.resultHint;
-			const showReading =
-				pwModal.resultShowInReadingView ?? this.featureSettings.showMarkerWhenReadingDefault;
-
-			if (editorHit != null) {
-				const encryptable = new Encryptable();
-				encryptable.text = emptyBlockLine != null ? typedText : editorHit.plainInner.replace(/\r\n/g, '\n');
-				encryptable.hint = hint;
-				encryptable.label = pwModal.resultLabel;
-				const encrypted = await this.encryptSelection(
-					editorHit.editor,
-					encryptable,
-					pw,
-					editorHit.blockStart,
-					editorHit.blockEnd,
-					showReading
-				);
-				if (encrypted) SessionPasswordService.putByPath({ password: pw, hint }, path);
-				return;
-			}
-
-			const full = await this.plugin.app.vault.read(file);
-			const range = this.findPlainEncryptFenceBlockRange(full, innerTrimmed, emptyBlockLine);
-			if (range == null) {
-				new Notice(
-					'Could not find this ```encrypt``` block on disk. Save the note (Ctrl+S), or open it in Edit / Live Preview so the block is in the editor, then try again.'
-				);
-				return;
-			}
-			const crypto = CryptoHelperFactory.BuildDefault();
-			const encodedText = this.encodeEncryption(
-				await crypto.encryptToBase64(emptyBlockLine != null ? typedText : range.plainInner.replace(/\r\n/g, '\n'), pw),
-				hint,
-				showReading,
-				pwModal.resultLabel
-			);
-			const latest = await this.plugin.app.vault.read(file);
-			const rangeAgain = this.findPlainEncryptFenceBlockRange(latest, innerTrimmed, emptyBlockLine);
-			if (rangeAgain == null) {
-				new Notice('Could not find this ```encrypt``` block (file changed). Save and try again.');
-				return;
-			}
-			const wrapped = this.wrapSelectionEncryptedBlock(encodedText, latest, rangeAgain.blockStart, rangeAgain.blockEnd);
-			const newContent =
-				latest.slice(0, rangeAgain.blockStart) + wrapped + latest.slice(rangeAgain.blockEnd);
-			await this.plugin.app.vault.modify(file, newContent);
-			SessionPasswordService.putByPath({ password: pw, hint }, path);
-		});
-		pwModal.open();
 	}
 
 	/** Locate cipher in raw markdown: exact line, then full line containing base64 (spacing / line endings). */
@@ -913,7 +735,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		);
 	}
 
-	/** Ask for text in the popup and insert it encrypted at the cursor, or in the empty block the cursor is in. */
+	/** Ask for text in the popup and insert it encrypted at the cursor, or in place of the empty `encrypt` block the cursor is in. */
 	private processInsertCommand(
 		checking: boolean,
 		editor: Editor
@@ -939,7 +761,9 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			return offset > start && offset < start + marker[0].length;
 		});
 		if (fence != null || inMarker) {
-			new Notice('Move out of the encrypted text first.');
+			new Notice(fence == null || fence.inner.includes(ENCRYPTED_ICON)
+				? 'Move out of the encrypted text first.'
+				: 'Move out of the encrypt block first.');
 			return false;
 		}
 		return this.promptForTextToEncrypt(checking, editor, pos);

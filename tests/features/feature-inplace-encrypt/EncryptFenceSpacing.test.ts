@@ -24,7 +24,6 @@ vi.mock('obsidian', () => ({
 type InlineActions = {
 	processInsertCommand(checking: boolean, editor: Editor): boolean;
 	renderEncryptFenceBlock(source: string, el: HTMLElement, ctx: unknown): void;
-	handleEncryptFencePlaintextClick(path: string, innerTrimmed: string): Promise<void>;
 	getRangeToEncrypt(full: string, start: number, end: number): { start: number; end: number };
 	encryptSelection(editor: Editor, value: { text: string; hint: string }, password: string, start: EditorPosition, end: EditorPosition, visible: boolean): Promise<boolean>;
 	decryptSelection(editor: Editor, value: Decryptable, password: string, start: EditorPosition, end: EditorPosition): Promise<boolean>;
@@ -165,39 +164,34 @@ describe('spacing around encrypted blocks', () => {
 		expect(full.slice(0, range.start) + '[' + full.slice(range.start, range.end) + ']' + full.slice(range.end)).toBe(expected);
 	});
 
-	async function encryptTyped(note: string, body: string) {
-		let form: PasswordModal | undefined;
-		vi.spyOn(PasswordModal.prototype, 'open').mockImplementation(function (this: PasswordModal) { form = this; });
-		file = note;
-		await actions.handleEncryptFencePlaintextClick('note.md', body.trim());
-		Object.assign(form!, { resultConfirmed: true, resultPassword: 'pw', resultHint: '', resultShowInReadingView: true });
-		form!.onClose();
-		await vi.waitFor(() => expect(file).not.toBe(note));
-		cipher = file.match(cipherPattern)![0];
-		const value = new FeatureInplaceTextAnalysis(cipher).decryptable!;
-		return { note: file.replace(cipherPattern, 'CIPHER'), text: await CryptoHelperFactory.BuildFromDecryptableOrThrow(value).decryptFromBase64(value.base64CipherText, 'pw') };
-	}
-
-	it.each([
-		['````', 'a\n```js\ncode\n```\nb'],
-		['`````', '````\nx\n````'],
-		['~~~', 'a\n```js\ncode\n```'],
-	])('encrypts and decrypts a whole block typed with %s', async (fence, body) => {
-		const result = await encryptTyped(`above\n\n${fence}encrypt\n${body}\n${fence}\n\n\nbelow`, body);
-		expect(result).toEqual({ note: `above\n\n${block('CIPHER')}\n\n\nbelow`, text: body });
-		expect(await inFile(`above\n\n${fence}encrypt\n${cipher}\n${fence}\n\n\nbelow`, 'decryptInPlace')).toBe(`above\n\n${body}\n\n\nbelow`);
+	it.each(['````', '`````', '~~~'])('decrypts and saves an existing block fenced with %s', async fence => {
+		const note = `above\n\n${fence}encrypt\n${cipher}\n${fence}\n\n\nbelow`;
+		expect(await inFile(note, 'decryptInPlace')).toBe('above\n\nsecret\n\n\nbelow');
+		dialog = undefined;
+		expect((await inFile(note, 'save')).replace(cipherPattern, 'CIPHER')).toBe(`above\n\n${block('CIPHER')}\n\n\nbelow`);
 	});
 
-	it('ignores an example of an encrypt block inside another code block', async () => {
-		const example = '````md\n```encrypt\nsecret\n```\n````\n\n';
-		const result = await encryptTyped(`${example}${block('secret')}`, 'secret');
-		expect(result.note).toBe(`${example}${block('CIPHER')}`);
+	it('leaves the fences of an example inside another code block alone', async () => {
+		expect(await inFile(`\`\`\`\`md\n${block(cipher)}\n\`\`\`\``, 'decryptInPlace')).toBe(`\`\`\`\`md\n${block('secret')}\n\`\`\`\``);
 	});
 
-	it.each(['\n\nsecret\n\n\n', '\nsecret', 'secret\n', '  secret\n\nmore  '])('keeps blank lines and spaces inside a typed block: %j', async body => {
-		const result = await encryptTyped(`above\n${block(body)}\n\nbelow`, body);
-		expect(result).toEqual({ note: `above\n${block('CIPHER')}\n\nbelow`, text: body });
-		expect(await inFile(file, 'decryptInPlace')).toBe(`above\n${body}\n\nbelow`);
+	it('writes a selected block that is not encrypted inline, and restores it when decrypted', async () => {
+		const typed = block('secret');
+		const editor = new BufferEditor(`a\n${typed}\nb`);
+		await actions.encryptSelection(editor as unknown as Editor, { text: typed, hint: '' }, 'pw', at(2), at(2 + typed.length), true);
+		expect(editor.text.replace(cipherPattern, 'CIPHER')).toBe('a\nCIPHER\nb');
+		cipher = editor.text.match(cipherPattern)![0];
+		expect(await inEditor(editor.text, 'decryptInPlace')).toBe(`a\n${typed}\nb`);
+	});
+
+	it.each(['', '\n', 'typed text', '  typed\n\ntext  '])('shows a block that is not encrypted as ordinary code: %j', source => {
+		const created: unknown[] = [];
+		const el = {
+			empty() {}, addClass() {},
+			createEl: (tag: string, options?: { text?: string }) => { created.push([tag, options?.text]); return el; },
+		};
+		actions.renderEncryptFenceBlock(source, el as unknown as HTMLElement, { sourcePath: 'note.md' });
+		expect(created).toEqual([['pre', undefined], ['code', source]]);
 	});
 
 	describe('insert encrypted text command', () => {
@@ -228,10 +222,10 @@ describe('spacing around encrypted blocks', () => {
 			['above\n|\n\nbelow', 'above\nCIPHER\n\nbelow'],
 			['code: | end', 'code: CIPHER end'],
 			['- one\n- |\n- three', '- one\n- CIPHER\n- three'],
-			['a\n```encrypt|\n```\n\nb', `a\n${block('CIPHER')}\n\nb`],
-			['a\n```encrypt\n\n|\n```', `a\n${block('CIPHER')}`],
+			['a\n```encrypt|\n```\n\nb', 'a\nCIPHER\n\nb'],
+			['a\n```encrypt\n\n|\n```', 'a\nCIPHER'],
 			['```encrypt\nx\n```\n|', '```encrypt\nx\n```\nCIPHER'],
-		])('inserts at the cursor or fills the empty block: %j', async (layout, expected) => {
+		])('inserts at the cursor or replaces the empty block: %j', async (layout, expected) => {
 			expect(await insert(layout)).toBe(expected);
 		});
 
@@ -245,66 +239,6 @@ describe('spacing around encrypted blocks', () => {
 
 		it('does not change the note when no text was entered', async () => {
 			expect(await insert('a |', '')).toBe('a ');
-		});
-	});
-
-	describe('empty block', () => {
-		let form: PasswordModal | undefined;
-
-		/** Renders the block starting at `line` and presses its button. */
-		async function pressButton(note: string, line: number, lineEnd = line + 1, source = '') {
-			form = undefined;
-			file = note;
-			vi.spyOn(PasswordModal.prototype, 'open').mockImplementation(function (this: PasswordModal) { form = this; });
-			const labels: (string | undefined)[] = [];
-			let click = (_event: unknown) => {};
-			const el = {
-				empty() {}, addClass() {},
-				createDiv: () => el,
-				createEl: (_tag: string, options: { text?: string }) => { labels.push(options.text); return el; },
-				onClickEvent: (handler: typeof click) => { click = handler; },
-			};
-			actions.renderEncryptFenceBlock(source, el as unknown as HTMLElement, {
-				sourcePath: 'note.md', getSectionInfo: () => line < 0 ? null : { text: note, lineStart: line, lineEnd },
-			});
-			expect(labels).toEqual(['Write secret']);
-			click({ preventDefault() {} });
-			await new Promise(resolve => setTimeout(resolve));
-		}
-
-		function submit(text: string) {
-			Object.assign(form!, { resultConfirmed: true, resultPassword: 'pw', resultHint: '', resultShowInReadingView: true, resultTextToEncrypt: text });
-			form!.onClose();
-		}
-
-		it.each(['', '\n', '\n\n\n', '  \n\n'])('writes the popup text encrypted into a block containing %j', async inner => {
-			await pressButton(`above\n\`\`\`encrypt\n${inner}\`\`\`\n\n\nbelow`, 1, 5, inner);
-			expect(form!.showTextToEncrypt).toBe(true);
-			submit('my\n\nsecret');
-			await vi.waitFor(() => expect(file.replace(cipherPattern, 'CIPHER')).toBe(`above\n${block('CIPHER')}\n\n\nbelow`));
-			expect(file).not.toContain('secret');
-			cipher = file.match(cipherPattern)![0];
-			expect(await inFile(file, 'decryptInPlace')).toBe('above\nmy\n\nsecret\n\n\nbelow');
-		});
-
-		it('fills the block that was clicked when there are several', async () => {
-			const empty = '```encrypt\n```';
-			await pressButton(`${empty}\n\n${empty}\n\n${empty}`, 3);
-			submit('secret');
-			await vi.waitFor(() => expect(file.replace(cipherPattern, 'CIPHER')).toBe(`${empty}\n\n${block('CIPHER')}\n\n${empty}`));
-		});
-
-		it('does not change the note when no text was entered', async () => {
-			const note = '```encrypt\n```';
-			await pressButton(note, 0);
-			submit('');
-			await new Promise(resolve => setTimeout(resolve, 50));
-			expect(file).toBe(note);
-		});
-
-		it.each([-1, 3])('does not open the popup when the clicked block cannot be found (%i)', async line => {
-			await pressButton('```encrypt\n```\n\n> ```encrypt\n> ```', line);
-			expect(form).toBeUndefined();
 		});
 	});
 
