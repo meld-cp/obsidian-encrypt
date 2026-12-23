@@ -6,6 +6,7 @@ export default class DecryptModal extends Modal {
 	save = false;
 	
 	canDecryptInPlace = true;
+	readOnly = false;
 
 	constructor(
 		app: App,
@@ -28,6 +29,7 @@ export default class DecryptModal extends Modal {
 			.addTextArea( cb=>{
 				cTextArea = cb;
 				cb.setValue(this.text);
+				cb.inputEl.readOnly = this.readOnly;
 				cb.inputEl.setSelectionRange(0,0)
 				cb.inputEl.rows = 10;
 			})
@@ -36,33 +38,34 @@ export default class DecryptModal extends Modal {
 
 		const sActions = new Setting(contentEl);
 
-		sActions
-			.addButton(cb => {
+		if (!this.readOnly) {
+			sActions.addButton(cb => {
 				cb
 					.setButtonText('Save')
-					.onClick( evt =>{
+					.onClick( _ =>{
 						this.save = true;
 						this.text = cTextArea.getValue();
 						this.close();
 					});
 			});
+		}
 
 		sActions
 			.addButton( cb =>{
 				cb
 					.setButtonText('Copy')
-					.onClick( evt =>{
-						navigator.clipboard.writeText( cTextArea.getValue() );
+					.onClick( async _ =>{
+						await navigator.clipboard.writeText( cTextArea.getValue() );
 						new Notice('Copied!');
 					})
 				;
 			})
 		;
-		if (this.canDecryptInPlace){
+		if (!this.readOnly && this.canDecryptInPlace){
 			sActions.addButton( cb =>{
-				cb.setWarning()
+				cb.setDestructive()
 				.setButtonText('Decrypt in-place')
-				.onClick( evt =>{
+				.onClick( _ =>{
 					this.decryptInPlace = true;
 					this.text = cTextArea.getValue();
 					this.close();

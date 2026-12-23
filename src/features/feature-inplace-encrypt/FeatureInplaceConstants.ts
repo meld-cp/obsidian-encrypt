@@ -8,6 +8,9 @@ export const MELD_ENCRYPT_FENCE_LANG = 'encrypt';
 export const MELD_ENCRYPT_FENCE_LANG_LEGACY = 'meld-encrypted';
 
 export const MELD_ENCRYPT_BLOCK_HEADER = 'ENCRYPTED DATA:';
+
+export const _PREFIX_C = '%%🔐γ ';
+export const _PREFIX_C_VISIBLE = '🔐γ ';
 export const _PREFIX_B = '%%🔐β ';
 export const _PREFIX_B_VISIBLE = '🔐β ';
 
@@ -16,11 +19,13 @@ export const _PREFIX_A_VISIBLE = '🔐α ';
 export const _PREFIX_OBSOLETE = '%%🔐 ';
 export const _PREFIX_OBSOLETE_VISIBLE = '🔐 ';
 
-export const _PREFIX_ENCODE_DEFAULT = _PREFIX_B;
-export const _PREFIX_ENCODE_DEFAULT_VISIBLE = _PREFIX_B_VISIBLE;
+export const _PREFIX_ENCODE_DEFAULT = _PREFIX_C;
+export const _PREFIX_ENCODE_DEFAULT_VISIBLE = _PREFIX_C_VISIBLE;
 
 // Should be listed by evaluation priority
 export const _PREFIXES = [
+	_PREFIX_C,
+	_PREFIX_C_VISIBLE,
 	_PREFIX_B,
 	_PREFIX_B_VISIBLE,
 	_PREFIX_A,

@@ -16,6 +16,111 @@ Please report any bugs or features requests [here](https://github.com/meld-cp/ob
 
 The full change log can be found on the [releases](https://github.com/meld-cp/obsidian-encrypt/releases) page.
 
+## v3.1.1
+
+### Improvements
+
+* Added persistent visibility controls for each ribbon icon, including delayed plugin startup. Hidden icons leave commands available ([#220](https://github.com/meld-cp/obsidian-encrypt/issues/220)).
+* Expanded setup, password-provider, recovery, and encryption/security documentation.
+* Updated password-dialog styling to follow Obsidian community CSS guidelines.
+
+### Bug Fixes
+
+* Preserved cursor selection and scroll position when switching whole encrypted notes between Editing and Reading views ([#236](https://github.com/meld-cp/obsidian-encrypt/issues/236)).
+* Allowed Enter in an empty optional password hint field to submit whole-note and inline encryption dialogs. Enter still advances through the password fields to the hint, where it can be entered or explicitly skipped ([#221](https://github.com/meld-cp/obsidian-encrypt/issues/221)).
+
+## v3.1.0
+
+### New Features
+
+* Added an opt-in Obsidian Keychain password provider for whole-note and inline encryption, with Obsidian's native secret selector. Only the secret ID is stored in plugin settings; configure the secret on each device.
+* Keychain passwords are used for decryption when available, with manual entry as a fallback. Manual passwords never overwrite the shared secret.
+
+### Improvements
+
+* Explicit encryption now always shows a password dialog for new notes, note conversions, and inline text across all password providers. The provider password is prefilled and can be overridden, with optional confirmation and hints. Saving an already unlocked note does not prompt again.
+* Clarified password-provider settings and Keychain behavior. Changing a note or inline block's password affects only that content; changing a Keychain secret does not update existing encrypted content. Keep old passwords for existing notes and backups.
+
+## v3.0.2
+
+### Improvements
+
+* Password dialogs now use Obsidian's native title area, shorter labels, and Encrypt/Decrypt action buttons, with tighter spacing on mobile.
+* Made password preview buttons compact on mobile, leaving more room for password and confirmation inputs.
+
+### Bug Fixes
+
+* Improved whole-note and inline password dialogs on mobile with top positioning, constrained height, and scrollable fields so controls remain reachable when the keyboard is open. Verified on Android; iOS device testing remains pending.
+
+## v3.0.1
+
+### Compatibility
+
+* Raised the minimum supported Obsidian version to 1.13.0.
+
+### Improvements
+
+* Added a local release validation command and optional desktop smoke checks in a disposable vault, including heading navigation in Reading view and Live Preview.
+* Updated the Obsidian SDK and development dependencies, including security fixes.
+* Added searchable settings for password remembering and inline encryption.
+* Added installation and basic usage instructions to the README, and documented expected standalone CLI review warnings.
+* External password files support vault-relative paths (including `../`) on all platforms subject to filesystem permissions, and absolute paths on desktop.
+
+### Bug Fixes
+
+* Fixed heading-link navigation in unlocked whole-note encrypted files ([#214](https://github.com/meld-cp/obsidian-encrypt/issues/214)), using view-local heading metadata and Obsidian navigation.
+* Prevented stale asynchronous file loads and decryptions from overwriting newer encrypted-note contents.
+* Read external password files directly through filesystem APIs or the vault adapter, preserving file contents and falling back past missing, inaccessible, or empty files.
+* Stopped detaching encrypted-note tabs during plugin unload; the explicit lock-and-close command remains available.
+* Added explicit asynchronous error handling to the standalone recovery CLI.
+
+## v3.0.0
+
+**Update Meld Encrypt on every device before saving encrypted content. Earlier plugin versions cannot decrypt the new v3 format. Keep a backup before upgrading.**
+
+Changes since v2.4.5.
+
+### Compatibility
+
+* Requires Obsidian 1.1.13 or later.
+* New encryption uses the v3 format. Existing encrypted notes remain readable, but saving a legacy whole note upgrades it to v3; inline blocks upgrade when edited and saved through the decryption dialog. Update the plugin on all devices before saving: earlier plugin versions cannot decrypt v3 content.
+* Command IDs have changed to follow Obsidian plugin conventions. Existing custom hotkeys may need to be reassigned.
+
+### New Features
+
+* Added v3 encryption for whole notes and inline text, using PBKDF2-HMAC-SHA512 with 220,000 iterations and AES-256-GCM. Encryption parameters are stored with the ciphertext and authenticated; inline text uses compact gamma (`γ`) markers.
+* Added v3 support to the `mdenc` CLI and offline decryptor while retaining support for released legacy formats.
+
+### Improvements
+
+* Updated dependencies, TypeScript checks, and linting to address Obsidian community review requirements.
+* Added automated coverage for encryption formats, password caching, inline text analysis, note saving and conversion, password changes, and recovery tools.
+* Consolidated password forms, inline encryption writing, encrypted-note context-menu actions, CLI block scanning and password attempts, and byte/Base64 conversions into shared helpers.
+* Added regression coverage for password-dialog cancellation and focus, preservation of inline hints and marker visibility, legacy Base64 compatibility, large payloads, and CLI recovery of marker-like plaintext.
+* Release builds now produce a real ZIP archive and report packaging failures.
+* Resolved remaining lint findings, including asynchronous inline-dialog error handling and popout-aware settings detection.
+* Development builds now write to the test vault under `tests/test-vault`.
+* Updated documentation for inline commands and ribbon buttons, plaintext and password storage, external password file setup, running `mdenc` from the vault directory, and release validation and artifact paths.
+
+### Bug Fixes
+
+* Fixed undo wiping decrypted whole-note contents ([#241](https://github.com/meld-cp/obsidian-encrypt/issues/241), [#242](https://github.com/meld-cp/obsidian-encrypt/pull/242)).
+* Fixed overlapping saves during note unloading that could write plaintext to an encrypted file. Closing a note now waits for its save to succeed.
+* Preserved unsaved edits when encryption or disk writes fail, including edits made while a save is running.
+* Fixed note conversion to wait for saves and view unloading before reading the final contents, retain edits made during password entry, and prevent simultaneous conversions of the same file.
+* Password changes now update the active password and session cache only after a successful save, and reject changes if the note is no longer available.
+* Creating an encrypted note now prompts for a password when an external password file is unavailable or empty, instead of using an empty password.
+* Fixed inconsistent password cache keys between file and path lookups, so whole-note and inline operations share and clear remembered passwords consistently.
+* Made decrypted inline text in reading view read-only, with a Copy action. Use the editor's Decrypt command to edit and save changes.
+* Rejected reserved encryption markers in inline password hints to prevent unreadable encrypted blocks.
+* Hardened encrypted file and v3 payload validation to reject malformed data and unsupported encryption parameters.
+* Fixed `mdenc` detection of supported inline markers and testing of every encrypted block. The `test` and `decrypt` commands now return a nonzero exit status when any decryption fails.
+* Fixed CLI recovery altering literal plaintext containing replacement sequences such as `$&`.
+* Fixed `mdenc` recovery rescanning decrypted text as ciphertext. Literal 🔐 markers and encrypted-looking text inside recovered plaintext are now preserved, and a failed inline block leaves that note's existing output untouched.
+* Fixed password dialogs treating Enter in the confirmation field as final acceptance before the hint was submitted. Cancelling at that stage now discards the result; remembered passwords no longer focus a hidden confirmation field when confirmation is disabled.
+* Fixed large payloads exceeding the function-argument limit in the obsolete encryption writer by using a shared chunked Base64 encoder. Legacy decoding tolerance and strict v3 validation are preserved.
+* Fixed offline decryptor format detection and handling of invalid encrypted input.
+
 ## v2.4.5
 
 ### Improvements

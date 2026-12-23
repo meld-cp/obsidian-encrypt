@@ -1,7 +1,9 @@
+import type { IMeldEncryptPluginSettings } from "../../settings/MeldEncryptPluginSettings.ts";
 import MeldEncrypt from "../../main.ts";
 import { IMeldEncryptPluginFeature } from "../IMeldEncryptPluginFeature.ts";
 import { EncryptedMarkdownView } from "./EncryptedMarkdownView.ts";
-import { MarkdownView, TFolder, normalizePath, moment, TFile } from "obsidian";
+import { MarkdownView, Notice, TFolder, normalizePath, TFile } from "obsidian";
+import type { Menu } from 'obsidian';
 import PluginPasswordModal from "../../PluginPasswordModal.ts";
 import { PasswordAndHint, SessionPasswordService } from "../../services/SessionPasswordService.ts";
 import { FileDataHelper, JsonFileEncoding } from "../../services/FileDataHelper.ts";
@@ -13,7 +15,10 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 
 	private statusIndicator: HTMLElement;
 
-	async onload( plugin: MeldEncrypt ) {
+	private settings?: IMeldEncryptPluginSettings;
+
+	async onload( plugin: MeldEncrypt, settings?: IMeldEncryptPluginSettings ) {
+		this.settings = settings;
 		this.plugin = plugin;
 		//this.settings = settings.featureWholeNoteEncrypt;
 		
@@ -21,22 +26,22 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 			await this.processCreateNewEncryptedNoteCommand( this.getDefaultFileFolder() );
 		});
 
-		this.plugin.addRibbonIcon( 'book-lock', 'Lock and Close all open encrypted notes', async (ev)=>{
+		this.plugin.addRibbonIcon( 'book-lock', 'Lock and close all open encrypted notes', async (ev)=>{
 			await this.processLockAndCloseAllEncryptedNotesCommand();
 		});
 
 		this.plugin.addCommand({
-			id: 'meld-encrypt-create-new-note',
+			id: 'create-new-note',
 			name: 'Create new encrypted note',
 			icon: 'file-lock-2',
-			callback: async () => await this.processCreateNewEncryptedNoteCommand( this.getDefaultFileFolder() ),
+			callback: async () => { await this.processCreateNewEncryptedNoteCommand( this.getDefaultFileFolder() ); },
 		});
 
 		this.plugin.addCommand({
-			id: 'meld-encrypt-close-and-forget',
-			name: 'Lock and Close all open encrypted notes',
+			id: 'close-and-forget',
+			name: 'Lock and close all open encrypted notes',
 			icon: 'book-lock',
-			callback: async () => await this.processLockAndCloseAllEncryptedNotesCommand(),
+			callback: async () => { await this.processLockAndCloseAllEncryptedNotesCommand(); },
 		});
 		
 		this.plugin.registerEvent(
@@ -64,20 +69,7 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 				return;
 			}
 			if (view instanceof EncryptedMarkdownView){
-				menu.addItem( (item) => {
-					item
-						.setTitle('Change Password')
-						.setIcon('key-round')
-						.onClick( async () => await view.changePassword() );
-					}
-				);
-				menu.addItem( (item) => {
-					item
-						.setTitle('Lock & Close')
-						.setIcon('lock')
-						.onClick( () => view.lockAndClose() );
-					}
-				);
+				this.addEncryptedNoteMenuItems(menu, view);
 			}
 		}));
 
@@ -94,20 +86,7 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 				return;
 			}
 
-			menu.addItem( (item) => {
-				item
-					.setTitle('Change Password')
-					.setIcon('key-round')
-					.onClick( async () => await view.changePassword() );
-				}
-			);
-			menu.addItem( (item) => {
-				item
-					.setTitle('Lock & Close')
-					.setIcon('lock')
-					.onClick( () => view.lockAndClose() );
-				}
-			);
+			this.addEncryptedNoteMenuItems(menu, view);
 		}))
 
 
@@ -162,13 +141,27 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 
 	}
 
+	private addEncryptedNoteMenuItems(menu: Menu, view: EncryptedMarkdownView): void {
+		menu.addItem(item => {
+			item
+				.setTitle('Change password')
+				.setIcon('key-round')
+				.onClick(async () => { await view.changePassword(); });
+		});
+		menu.addItem(item => {
+			item
+				.setTitle('Lock & close')
+				.setIcon('lock')
+				.onClick(() => { view.lockAndClose(); });
+		});
+	}
+
 	private async processLockAndCloseAllEncryptedNotesCommand(): Promise<void> {
 		// loop through all open leaves
 		const leaves = this.plugin.app.workspace.getLeavesOfType( EncryptedMarkdownView.VIEW_TYPE );
 		for ( const leaf of leaves ) {
-			const view = leaf.view as EncryptedMarkdownView;
-			if ( view != null ){
-				view.lockAndClose();
+			if ( leaf.view instanceof EncryptedMarkdownView ){
+				leaf.view.lockAndClose();
 			}
 		}
 	}
@@ -185,32 +178,19 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 
 	private async processCreateNewEncryptedNoteCommand( parentFolder: TFolder ) : Promise<void> {
 		
-		const newFilename = moment().format( `[Untitled] YYYYMMDD hhmmss[.${ENCRYPTED_FILE_EXTENSION_DEFAULT}]`);
+		const newFilename = window.moment().format( `[Untitled] YYYYMMDD hhmmss[.${ENCRYPTED_FILE_EXTENSION_DEFAULT}]`);
 		const newFilepath = normalizePath( parentFolder.path + "/" + newFilename );
 		
-		let pwh : PasswordAndHint | undefined;
-		
-		if ( SessionPasswordService.getLevel() == SessionPasswordService.LevelExternalFile ){
-			// if using external file for password, try and get the password
-			pwh = await SessionPasswordService.getByPathAsync( newFilepath );
-		}
+		const pwm = new PluginPasswordModal(
+			this.plugin.app, 'Encrypt note', true, this.settings?.confirmPassword ?? true,
+			await SessionPasswordService.getByPathAsync(newFilepath)
+		);
+		let pwh: PasswordAndHint;
+		try { pwh = await pwm.openAsync(); } catch { return; }
 
-		// if the password is unknown, prompt for it
-		if ( !pwh ){
-			// prompt for password
-			const pwm = new PluginPasswordModal(
-				this.plugin.app,
-				'Please provide a password for encryption',
-				true,
-				true,
-				await SessionPasswordService.getByPathAsync( newFilepath )
-			);
-			
-			try{
-				pwh = await pwm.openAsync();
-			}catch(e){
-				return; // cancelled
-			}	
+		if ( !pwh.password.length ){
+			new Notice('A password is required to create an encrypted note');
+			return;
 		}
 
 		// create the new file
@@ -227,12 +207,8 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 
 	}
 
-	onunload() {
-		this.plugin.app.workspace.detachLeavesOfType(EncryptedMarkdownView.VIEW_TYPE);
-	}
+	onunload() {}
 
-	buildSettingsUi(containerEl: HTMLElement, saveSettingCallback: () => Promise<void>): void {
-		//throw new Error("Method not implemented.");
-	}
+	getSettingDefinitions(): import("obsidian").SettingDefinitionItem[] { return []; }
 
 }

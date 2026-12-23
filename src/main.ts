@@ -1,4 +1,4 @@
-import { Notice, Plugin } from 'obsidian';
+import { Notice, Plugin, type IconName } from 'obsidian';
 import MeldEncryptSettingsTab from './settings/MeldEncryptSettingsTab.ts';
 import { IMeldEncryptPluginSettings } from './settings/MeldEncryptPluginSettings.ts';
 import { IMeldEncryptPluginFeature } from './features/IMeldEncryptPluginFeature.ts';
@@ -9,7 +9,9 @@ import FeatureWholeNoteEncryptV2 from './features/feature-whole-note-encrypt/Fea
 
 export default class MeldEncrypt extends Plugin {
 
-	private settings: IMeldEncryptPluginSettings;
+	private pluginSettings: IMeldEncryptPluginSettings;
+
+	private ribbonIcons = new Map<string, HTMLElement>();
 
 	private enabledFeatures : IMeldEncryptPluginFeature[] = [];
 
@@ -30,15 +32,15 @@ export default class MeldEncrypt extends Plugin {
 			new MeldEncryptSettingsTab(
 				this.app,
 				this,
-				this.settings,
+				this.pluginSettings,
 				this.enabledFeatures
 			)
 		);
 		// End Settings
 
 		this.addCommand({
-			id: 'meld-encrypt-clear-password-cache',
-			name: 'Clear Session Password Cache',
+			id: 'clear-password-cache',
+			name: 'Clear session password cache',
 			icon: 'shield-ellipsis',
 			callback: () => {
 				const itemsCleared = SessionPasswordService.clear();
@@ -47,23 +49,41 @@ export default class MeldEncrypt extends Plugin {
 		});
 
 		// load features
-		this.enabledFeatures.forEach(async f => {
-			await f.onload( this, this.settings );
-		});
+		for (const f of this.enabledFeatures) {
+			await f.onload( this, this.pluginSettings );
+		}
 
 	}
 	
 	override onunload() {
-		this.enabledFeatures.forEach(async f => {
+		for (const f of this.enabledFeatures) {
 			f.onunload();
-		});
+		}
 		super.onunload();
+	}
+
+	override addRibbonIcon(icon: IconName, title: string, callback: (evt: MouseEvent) => unknown): HTMLElement {
+		const element = super.addRibbonIcon(icon, title, callback);
+		this.ribbonIcons.set(title, element);
+		element.toggleClass('meld-encrypt-ribbon-hidden', this.pluginSettings.hiddenRibbonIcons?.includes(title) ?? false);
+		return element;
+	}
+
+	async setRibbonIconVisible(title: string, visible: boolean): Promise<void> {
+		const hidden = new Set(this.pluginSettings.hiddenRibbonIcons ?? []);
+		if (visible) hidden.delete(title);
+		else hidden.add(title);
+		this.pluginSettings.hiddenRibbonIcons = [...hidden];
+		this.ribbonIcons.get(title)?.toggleClass('meld-encrypt-ribbon-hidden', !visible);
+		await this.saveSettings();
 	}
 
 	async loadSettings() {
 		
 		const DEFAULT_SETTINGS: IMeldEncryptPluginSettings = {
+			hiddenRibbonIcons: [],
 			confirmPassword: true,
+			keychainSecretId: '',
 			rememberPassword: true,
 			rememberPasswordTimeout: 30,
 			rememberPasswordLevel: SessionPasswordService.LevelVault,
@@ -79,24 +99,24 @@ export default class MeldEncrypt extends Plugin {
 			}
 		}
 
-		this.settings = Object.assign(
-			DEFAULT_SETTINGS,
-			await this.loadData()
-		);
+		const savedSettings = await this.loadData() as Partial<IMeldEncryptPluginSettings> | null;
+		this.pluginSettings = Object.assign({}, DEFAULT_SETTINGS, savedSettings);
+
+		SessionPasswordService.setKeychain(this.pluginSettings.keychainSecretId, this.app.secretStorage);
 
 		// apply settings
-		SessionPasswordService.setActive( this.settings.rememberPassword );
+		SessionPasswordService.setActive( this.pluginSettings.rememberPassword );
 		SessionPasswordService.setAutoExpire(
-			this.settings.rememberPasswordTimeout == 0
+			this.pluginSettings.rememberPasswordTimeout == 0
 			? null
-			: this.settings.rememberPasswordTimeout
+			: this.pluginSettings.rememberPasswordTimeout
 		);
-		SessionPasswordService.setLevel( this.settings.rememberPasswordLevel );
-		SessionPasswordService.setExternalFilePaths( this.settings.rememberPasswordExternalFilePaths );
+		SessionPasswordService.setLevel( this.pluginSettings.rememberPasswordLevel );
+		SessionPasswordService.setExternalFilePaths( this.pluginSettings.rememberPasswordExternalFilePaths );
 	}
 
 	async saveSettings() {
-		await this.saveData(this.settings);
+		await this.saveData(this.pluginSettings);
 	}
 
 }

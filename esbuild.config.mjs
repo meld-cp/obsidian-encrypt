@@ -1,8 +1,9 @@
 import esbuild from "esbuild";
 import process from "process";
-import builtins from 'builtin-modules';
+import { builtinModules } from 'node:module';
 import copyStaticFiles from 'esbuild-copy-static-files';
 import { spawnSync } from 'child_process';
+import { rmSync } from 'node:fs';
 
 const banner =
 `/*
@@ -13,12 +14,16 @@ if you want to view the source, please visit the github repository of this plugi
 
 const prod = (process.argv[2] === 'production');
 
+const nodeBuiltins = builtinModules.flatMap(moduleName =>
+    moduleName.startsWith('node:') ? [moduleName] : [moduleName, `node:${moduleName}`]
+);
+
 const packageName = process.env.npm_package_name || 'meld-encrypt';
 const versionString = process.env.npm_package_version || '0.0.0';
 
 const distDir = prod
 	? `./dist/${packageName}-${versionString}/${packageName}`
-	: `./Obsidian Encrypt - test-vault/.obsidian/plugins/${packageName}`
+	: `./tests/test-vault/.obsidian/plugins/${packageName}`
 ;
 
 const ctx = await esbuild.context({
@@ -41,9 +46,10 @@ const ctx = await esbuild.context({
 		'@lezer/common',
 		'@lezer/highlight',
 		'@lezer/lr',
-		...builtins],
+		...nodeBuiltins],
 	format: 'cjs',
 	target: 'es2018',
+	charset: 'utf8',
 	logLevel: "info",
 	sourcemap: prod ? false : 'inline',
 	treeShaking: true,
@@ -62,23 +68,21 @@ const ctx = await esbuild.context({
 });
 
 if (prod) {
-	console.log(`Building production bundle ${packageName} v${versionString} ...`);
-	const result = await ctx.rebuild();
-	if ( result.errors.length == 0 ){
-		console.log( `Zip it up to dist/${packageName}-${versionString}.zip` );
-		spawnSync(
-			'tar', [
-				'-cav',
-				'-f', `./dist/${packageName}-${versionString}.zip`,
-				'-C', `./dist/${packageName}-${versionString}`,
-				packageName
-			],
-			{
-				stdio: 'inherit'
-			}
-		);
+	try {
+		console.log(`Building production bundle ${packageName} v${versionString} ...`);
+		await ctx.rebuild();
+		const archive = `${packageName}-${versionString}.zip`;
+		// Remove any previous archive so obsolete files cannot survive an update.
+		rmSync(`./dist/${archive}`, { force: true });
+		const result = spawnSync('zip', ['-r', `../${archive}`, packageName], {
+			cwd: `./dist/${packageName}-${versionString}`,
+			stdio: 'inherit',
+		});
+		if (result.error) throw result.error;
+		if (result.status !== 0) throw new Error(`ZIP packaging failed (${result.signal ?? result.status})`);
+	} finally {
+		await ctx.dispose();
 	}
-	process.exit(0);
 }else{
 	console.log('Building development bundle...');
 	await ctx.watch();

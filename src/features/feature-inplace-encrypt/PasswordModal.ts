@@ -1,17 +1,9 @@
-import { App, Modal, Setting, TextComponent } from 'obsidian';
-import { UiHelper } from '../../services/UiHelper.ts';
+import { App, Modal, Setting } from 'obsidian';
+import { SessionPasswordService } from '../../services/SessionPasswordService.ts';
+import { PasswordForm } from '../../services/PasswordForm.ts';
+import { getInlineHintError } from './InlineHintValidation.ts';
 
 export default class PasswordModal extends Modal {
-	
-	// input
-	private defaultPassword?: string | null = null;
-	private defaultHint: string;
-	private confirmPassword: boolean;
-	private isEncrypting: boolean;
-	public showInReadingView: boolean;
-	public showTextToEncrypt: boolean;
-
-	// output
 	public resultConfirmed = false;
 	public resultPassword?: string | null = null;
 	public resultHint: string;
@@ -20,210 +12,77 @@ export default class PasswordModal extends Modal {
 
 	constructor(
 		app: App,
-		isEncrypting:boolean,
-		confirmPassword: boolean,
-		defaultShowInReadingView: boolean,
-		defaultPassword: string | null = null,
-		hint:string | null = null,
-		showTextToEncrypt = false
+		private isEncrypting: boolean,
+		private confirmPassword: boolean,
+		public showInReadingView: boolean,
+		private defaultPassword: string | null = null,
+		private defaultHint: string | null = null,
+		public showTextToEncrypt = false,
 	) {
 		super(app);
-		this.defaultPassword = defaultPassword;
-		this.confirmPassword = confirmPassword;
-		this.showInReadingView = defaultShowInReadingView
-		this.isEncrypting = isEncrypting;
-		this.defaultHint = hint ?? '';
-		this.showTextToEncrypt = showTextToEncrypt;
 	}
 
 	onOpen() {
+		this.modalEl.classList.add('meld-encrypt-password-dialog');
 		const { contentEl } = this;
-
 		contentEl.empty();
 		contentEl.classList.add('meld-encrypt-password-modal');
-
 		this.invalidate();
 
-		let password = this.defaultPassword ?? '';
-		let confirmPass = '';
-		let hint = this.defaultHint;
 		let showInReadingView = this.showInReadingView;
 		let textToEncrypt = '';
+		this.setTitle(this.isEncrypting ? 'Encrypt text' : 'Decrypt text');
+		if (this.isEncrypting && SessionPasswordService.getLevel() === SessionPasswordService.LevelKeychain) {
+			new Setting(contentEl).setDesc(SessionPasswordService.keychainPasswordChangeExplanation);
+		}
 
-		new Setting(contentEl).setHeading().setName(
-			this.isEncrypting ? 'Encrypting' : 'Decrypting'
-		);
-
-		/* Main password input*/
-
-		UiHelper.buildPasswordSetting({
+		const form = new PasswordForm({
 			container: contentEl,
-			name: 'Password:',
-			placeholder: ( this.isEncrypting || hint.length == 0 ) ? '' : `Hint: ${hint}`,
-			initialValue: password,
-			autoFocus: true,
-			onChangeCallback: (value) => {
-				password = value;
-				this.invalidate();
+			isEncrypting: this.isEncrypting,
+			confirmPassword: this.confirmPassword,
+			initialValue: { password: this.defaultPassword ?? '', hint: this.defaultHint ?? '' },
+			focus: 'password',
+			validateHint: getInlineHintError,
+			onChange: () => this.invalidate(),
+			onSubmit: ({ password, hint }) => {
+				this.resultPassword = password;
+				this.resultHint = hint;
+				this.resultShowInReadingView = showInReadingView;
+				this.resultTextToEncrypt = textToEncrypt;
+				this.resultConfirmed = true;
+				this.close();
 			},
-			onEnterCallback: (value) =>{
-				password = value;
-				this.invalidate();
-				
-				if (password.length > 0){
-					if (sConfirmPassword.settingEl.isShown()){
-						//tcConfirmPassword.inputEl.focus();
-						const elInp = sConfirmPassword.components.find( (bc) => bc instanceof TextComponent );
-						if ( elInp instanceof TextComponent ){
-							elInp.inputEl.focus();
-						}
-
-					}else if (sHint.settingEl.isShown()){
-						//tcHint.inputEl.focus();
-						const elInp = sHint.components.find( (bc) => bc instanceof TextComponent );
-						if ( elInp instanceof TextComponent ){
-							elInp.inputEl.focus();
-						}
-					}else if( validate() ){
-						this.close();
-					}
-				}
-			}
 		});
 
-		/* End Main password input row */
-
-		/* Confirm password input row */
-		const sConfirmPassword = UiHelper.buildPasswordSetting({
-			container : contentEl,
-			name: 'Confirm Password:',
-			onChangeCallback: (value) => {
-				confirmPass = value;
-				this.invalidate();
-			},
-			onEnterCallback: (value) =>{
-				confirmPass = value;
-				this.invalidate();
-				if (confirmPass.length > 0){
-					if ( validate() ){
-						if ( sHint.settingEl.isShown() ){
-							//tcHint.inputEl.focus();
-							const elInp = sHint.components.find( (bc) => bc instanceof TextComponent );
-							if ( elInp instanceof TextComponent ){
-								elInp.inputEl.focus();
-							}
-						}
-					}
-				}
-			}
-		});
-
-		if ( !this.confirmPassword ){
-			sConfirmPassword.settingEl.hide();
-		}
-		
-		/* End Confirm password input row */
-
-		/* Hint input row */
-		const sHint = new Setting(contentEl)
-			.setName('Optional Password Hint')
-			.addText( tc=>{
-				//tcHint = tc;
-				tc.inputEl.placeholder = `Password Hint`;
-				tc.setValue(hint);
-				tc.onChange( v=> hint = v );
-				tc.inputEl.on('keypress', '*', (ev, target) => {
-					if (
-						ev.key == 'Enter'
-						&& target instanceof HTMLInputElement
-						&& target.value.length > 0
-					) {
-						ev.preventDefault();
-						if ( validate() ){
-							this.close();
-						}
-					}
+		const visibilitySetting = new Setting(contentEl)
+			.setName('Show encrypted marker in reading view')
+			.addToggle(toggle => {
+				toggle.setValue(showInReadingView).onChange(value => {
+					showInReadingView = value;
+					this.invalidate();
 				});
-			})
-		;
-		if (!this.isEncrypting){
-			sHint.settingEl.hide();
-		}
+			});
+		if (!this.isEncrypting) visibilitySetting.settingEl.hide();
 
-		/* END Hint text row */
-
-		/* Show indicator in reading mode */
-		const sShowWhenReading = new Setting(contentEl)
-			.setName('Show encrypted marker in Reading view')
-			.addToggle( cb=>{
-				cb
-					.setValue( showInReadingView )
-					.onChange( value => {
-						showInReadingView = value;
-					}
-				)
-			} )
-		;
-		if (!this.isEncrypting){
-			sShowWhenReading.settingEl.hide();
-		}
-		/* END Show indicator in reading mode */
-
-
-		/* Text to encrypt */
-		const sTextToEncrypt = new Setting(contentEl)
+		const textSetting = new Setting(contentEl)
 			.setName('Text to encrypt')
-			.addTextArea( cb=>{
-				cb.setValue( '' ).onChange( v => textToEncrypt = v );
-				cb.inputEl.rows = 5;
-				cb.inputEl.style.width = '100%';
-			})
-		;
-		if (!this.showTextToEncrypt){
-			sTextToEncrypt.settingEl.hide();
-		}
-		/* END Text to encrypt */
+			.addTextArea(input => {
+				input.setValue('').onChange(value => {
+					textToEncrypt = value;
+					this.invalidate();
+				});
+				input.inputEl.rows = 5;
+			});
+		if (!this.showTextToEncrypt) textSetting.settingEl.hide();
 
-		new Setting(contentEl).addButton( cb=>{
-			cb
-				.setButtonText('Confirm')
-				.onClick( evt =>{
-					if (validate()){
-						this.close();
-					}
-				})
-			;
-		});
-
-		const validate = () : boolean => {
-			this.invalidate();
-
-			sConfirmPassword.setDesc('');
-
-			if ( this.confirmPassword ){
-				if (password != confirmPass){
-					// passwords don't match
-					sConfirmPassword.setDesc('Passwords don\'t match');
-					return false;
-				}
-			}
-
-			this.resultConfirmed = true;
-			this.resultPassword = password;
-			this.resultHint = hint;
-			this.resultShowInReadingView = showInReadingView;
-			this.resultTextToEncrypt = textToEncrypt;
-
-			return true;
-		}
-
+		form.addConfirmButton();
 	}
 
-	private invalidate(){
+	private invalidate() {
 		this.resultConfirmed = false;
 		this.resultPassword = null;
 		this.resultHint = '';
+		this.resultShowInReadingView = null;
 		this.resultTextToEncrypt = '';
 	}
-
 }

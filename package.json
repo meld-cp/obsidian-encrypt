@@ -1,31 +1,51 @@
 {
 	"name": "meld-encrypt",
-	"version": "2.4.5",
-	"description": "Hide secrets in your vault",
+	"version": "3.1.1",
+	"description": "Hide secrets in your vault.",
 	"main": "main.js",
+	"type": "module",
 	"scripts": {
 		"dev": "node esbuild.config.mjs",
 		"build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+		"test": "vitest run",
+		"test:watch": "vitest",
 		"version": "node version-bump.mjs",
 		"dev-tool-decrypt": "tsc -noEmit -skipLibCheck && node esbuild-tool-decrypt.config.mjs",
 		"build-tool-decrypt": "tsc -noEmit -skipLibCheck && node esbuild-tool-decrypt.config.mjs production",
 		"dev-tool-mdenc": "tsc -noEmit -skipLibCheck && node esbuild-tool-mdenc.config.mjs",
-		"build-tool-mdenc": "tsc -noEmit -skipLibCheck && node esbuild-tool-mdenc.config.mjs production"
+		"build-tool-mdenc": "tsc -noEmit -skipLibCheck && node esbuild-tool-mdenc.config.mjs production",
+		"lint": "eslint 'src/**/*.ts' 'tools/src/**/*.ts' --max-warnings 0",
+		"typecheck": "tsc -noEmit -skipLibCheck",
+		"release:check": "node scripts/release-check.mjs",
+		"smoke:desktop": "node scripts/smoke.mjs"
 	},
 	"keywords": [],
-	"author": "",
+	"author": "meld-cp",
 	"license": "MIT",
 	"devDependencies": {
-		"@types/node": "24.0.13",
-		"@types/yargs": "17.0.33",
-		"@typescript-eslint/eslint-plugin": "8.36.0",
-		"@typescript-eslint/parser": "8.36.0",
-		"builtin-modules": "5.0.0",
-		"esbuild": "0.25.6",
+		"@eslint/js": "^10.0.1",
+		"@types/node": "25.6.0",
+		"@types/yargs": "17.0.35",
+		"@typescript-eslint/eslint-plugin": "8.58.1",
+		"@typescript-eslint/parser": "8.58.1",
+		"esbuild": "0.28.2",
 		"esbuild-copy-static-files": "0.1.0",
-		"obsidian": "latest",
+		"eslint": "^10.4.0",
+		"eslint-plugin-obsidianmd": "^0.4.2",
+		"obsidian": "1.14.4",
 		"tslib": "2.8.1",
-		"typescript": "5.8.3",
+		"typescript": "^6.0.2",
+		"typescript-eslint": "^8.59.3",
+		"vitest": "^4.1.4",
 		"yargs": "18.0.0"
+	},
+	"overrides": {
+		"eslint-plugin-obsidianmd": {
+			"obsidian": "$obsidian"
+		}
+	},
+	"dependencies": {
+		"@lezer/markdown": "^1.8.1",
+		"globals": "^14.0.0"
 	}
 }
