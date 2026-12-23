@@ -206,10 +206,19 @@ describe('decrypted text popup modes', () => {
 	it('keeps decrypt-in-place available from the editor', async () => {
 		void actions.decryptSelection(editor, encrypted, 'pw', start, end);
 		await vi.waitFor(() => expect(ui.modal).not.toBeNull());
+		const popup = ui.modal!;
 		click('Decrypt in-place');
+		click('Cancel');
+		expect(popup.decryptInPlace).toBe(false);
+		expect(ui.closed).toBe(1);
+
+		ui.buttons = ui.buttons.filter(button => button.label !== 'Yes');
+		click('Decrypt in-place');
+		expect(replaceSelection).not.toHaveBeenCalled();
+		click('Yes');
 		await ui.closeResult;
 
 		expect(replaceSelection).toHaveBeenCalledWith(text);
-		expect(ui.modal?.decryptInPlace).toBe(true);
+		expect(popup.decryptInPlace).toBe(true);
 	});
 });

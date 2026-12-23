@@ -1,4 +1,5 @@
 import { App, Modal, Notice, Setting, TextAreaComponent } from 'obsidian';
+import ConfirmModal from './ConfirmModal.ts';
 import { getInlineLabelError } from './InlineHintValidation.ts';
 
 export default class DecryptModal extends Modal {
@@ -58,9 +59,11 @@ export default class DecryptModal extends Modal {
 				cb.setDestructive()
 				.setButtonText('Decrypt in-place')
 				.onClick( _ =>{
-					this.decryptInPlace = true;
-					this.text = cTextArea.getValue();
-					this.close();
+					new ConfirmModal(this.app, 'The text will be written to the note unencrypted.', () => {
+						this.decryptInPlace = true;
+						this.text = cTextArea.getValue();
+						this.close();
+					}).open();
 				});
 			});
 		}
