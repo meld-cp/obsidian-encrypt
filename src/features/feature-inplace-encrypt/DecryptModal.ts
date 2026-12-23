@@ -1,7 +1,9 @@
 import { App, Modal, Notice, Setting, TextAreaComponent } from 'obsidian';
+import { getInlineLabelError } from './InlineHintValidation.ts';
 
 export default class DecryptModal extends Modal {
 	text: string;
+	label: string;
 	decryptInPlace = false;
 	save = false;
 	
@@ -11,11 +13,13 @@ export default class DecryptModal extends Modal {
 	constructor(
 		app: App,
 		title: string,
-		text = ''
+		text = '',
+		label = ''
 	) {
 		super(app);
 		this.titleEl.setText(title);
 		this.text = text;
+		this.label = label;
 	}
 
 	onOpen() {
@@ -36,6 +40,17 @@ export default class DecryptModal extends Modal {
 		;
 		sText.settingEl.querySelector('.setting-item-info')?.remove();
 
+		let label = this.label;
+		if (!this.readOnly) {
+			new Setting(contentEl)
+				.setName('Optional label')
+				.setDesc('Says what the text is. Shown in the note and not encrypted.')
+				.addText( cb => {
+					cb.setValue(label).onChange( value => { label = value; } );
+				})
+			;
+		}
+
 		const sActions = new Setting(contentEl);
 
 		if (!this.readOnly) {
@@ -43,7 +58,13 @@ export default class DecryptModal extends Modal {
 				cb
 					.setButtonText('Save')
 					.onClick( _ =>{
+						const labelError = getInlineLabelError(label);
+						if (labelError) {
+							new Notice(labelError);
+							return;
+						}
 						this.save = true;
+						this.label = label.trim();
 						this.text = cTextArea.getValue();
 						this.close();
 					});

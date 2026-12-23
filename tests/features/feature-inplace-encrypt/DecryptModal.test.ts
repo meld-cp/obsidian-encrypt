@@ -11,6 +11,7 @@ import { CryptoHelperFactory } from '../../../src/services/CryptoHelperFactory.t
 const ui = vi.hoisted(() => ({
 	modal: null as DecryptModal | null,
 	textarea: null as { value: string; inputEl: { readOnly: boolean } } | null,
+	label: null as { value: string; change(value: string): void } | null,
 	buttons: [] as { label: string; click(): unknown }[],
 	closed: 0,
 	closeResult: Promise.resolve() as Promise<unknown>,
@@ -46,6 +47,18 @@ vi.mock('obsidian', () => {
 		Setting: class {
 			settingEl = { querySelector: () => null };
 			constructor(_container: unknown) {}
+			setName() { return this; }
+			setDesc() { return this; }
+			addText(callback: (input: unknown) => void) {
+				const input = {
+					value: '', change(_value: string) {},
+					setValue(value: string) { input.value = value; return input; },
+					onChange(handler: (value: string) => void) { input.change = handler; return input; },
+				};
+				ui.label = input;
+				callback(input);
+				return this;
+			}
 			addTextArea(callback: (textarea: TextArea) => void) {
 				const textarea = new TextArea();
 				ui.textarea = textarea;
@@ -150,6 +163,29 @@ describe('decrypted text popup modes', () => {
 		expect(saved.showInReadingView).toBe(visible);
 		expect(await CryptoHelperFactory.BuildFromDecryptableOrThrow(saved).decryptFromBase64(saved.base64CipherText, 'pw')).toBe(editedText);
 		expect(editor.setSelection).toHaveBeenCalledWith(start, end);
+	});
+
+	it.each([['', 'Bank'], ['Bank', 'Work bank'], ['Bank', ''], ['Bank', null]])('saves the label: %j changed to %j', async (label, change) => {
+		encrypted.label = label;
+		void actions.decryptSelection(editor, encrypted, 'pw', start, end);
+		await vi.waitFor(() => expect(ui.modal).not.toBeNull());
+		expect(ui.label!.value).toBe(label);
+		if (change != null) ui.label!.change(change);
+		click('Save');
+		await vi.waitFor(() => expect(replaceSelection).toHaveBeenCalled());
+
+		const saved = new FeatureInplaceTextAnalysis(payload.split('\n')[1]).decryptable!;
+		expect(saved.label ?? '').toBe(change ?? label);
+		expect(saved.hint).toBe(encrypted.hint);
+	});
+
+	it.each(['a 🏷️', 'a 💡', 'a 🔐', '%% a'])('keeps the popup open for the invalid label %j', async label => {
+		void actions.decryptSelection(editor, encrypted, 'pw', start, end);
+		await vi.waitFor(() => expect(ui.modal).not.toBeNull());
+		ui.label!.change(label);
+		click('Save');
+		expect(ui.closed).toBe(0);
+		expect(Notice).toHaveBeenCalledWith(expect.stringContaining('Labels cannot contain'));
 	});
 
 	it('reports an asynchronous encryption failure without replacing the original ciphertext', async () => {

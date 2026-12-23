@@ -218,6 +218,25 @@ describe('inline password hint validation', () => {
 		expect(await CryptoHelperFactory.BuildFromDecryptableOrThrow(parsed).decryptFromBase64(parsed.base64CipherText, 'pw')).toBe('secret');
 	});
 
+	it.each([true, false])('stores the label typed in the dialog (visible: %s)', async visible => {
+		feature.featureSettings.showMarkerWhenReadingDefault = visible;
+		actions.processSelection(false, editor, 'secret', start, end, 'encrypt');
+		await vi.waitFor(() => expect(ui.rows.length).toBeGreaterThan(0));
+		const labelRow = () => ui.rows.find(row => row.name === 'Optional label')!;
+		labelRow().input!.change('bad 🏷️ label');
+		confirm();
+		expect(ui.closed).toBe(0);
+		expect(labelRow().description).toContain('Labels cannot contain');
+
+		labelRow().input!.change(' My *bank* = login ');
+		hintRow().input!.change('pet');
+		confirm();
+		await vi.waitFor(() => expect(replaceSelection).toHaveBeenCalled());
+		const parsed = new FeatureInplaceTextAnalysis(payload.split('\n')[1]).decryptable!;
+		expect(parsed).toMatchObject({ label: 'My *bank* = login', hint: 'pet', showInReadingView: visible, version: 3 });
+		expect(await CryptoHelperFactory.BuildFromDecryptableOrThrow(parsed).decryptFromBase64(parsed.base64CipherText, '')).toBe('secret');
+	});
+
 	it('does not re-save decrypted text with a reserved hint', async () => {
 		let dialog: DecryptModal | undefined;
 		vi.spyOn(DecryptModal.prototype, 'open').mockImplementation(function (this: DecryptModal) { dialog = this; });

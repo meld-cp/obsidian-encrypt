@@ -307,6 +307,19 @@ describe('spacing around encrypted blocks', () => {
 		});
 	});
 
+	it.each([
+		['before 🔐γ X 🔐 mid ', ' after'], ['> - ', ''], ['```encrypt\n', '\n```'],
+	])('replaces labeled text exactly, next to other encrypted text: %j', async (before, after) => {
+		const body = cipher.slice(4);
+		for (const [open, close] of [['🔐γ ', ''], ['%%🔐γ ', '%%']]) {
+			file = `${before}${open}🏷️My bank🏷️💡pet💡${body}${close}${after}`;
+			const value = new FeatureInplaceTextAnalysis(`${open}🏷️My bank🏷️💡pet💡${body}${close}`).decryptable!;
+			dialog = undefined;
+			await finish('decryptInPlace', actions.showDecryptedResultForPassword('note.md', value, 'pw'));
+			expect(file).toBe(before.startsWith('`') ? 'secret' : `${before}secret${after}`);
+		}
+	});
+
 	it.each(['🔐β ', '%%🔐β '])('replaces only the encrypted part of a line that uses the older marker %s', async prefix => {
 		cipher = `${prefix}OLD= ${prefix.startsWith('%%') ? '🔐%%' : '🔐'}`;
 		vi.spyOn(CryptoHelperFactory, 'BuildFromDecryptableOrThrow').mockReturnValue({ decryptFromBase64: async () => 'secret' } as never);

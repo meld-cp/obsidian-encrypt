@@ -9,9 +9,9 @@ import { UiHelper } from "../../services/UiHelper.ts";
 import { SessionPasswordService } from "../../services/SessionPasswordService.ts";
 import { CryptoHelperFactory } from "../../services/CryptoHelperFactory.ts";
 import { Decryptable } from "./Decryptable.ts";
-import { getInlineHintError } from './InlineHintValidation.ts';
+import { getInlineHintError, getInlineLabelError } from './InlineHintValidation.ts';
 import { FeatureInplaceTextAnalysis } from "./featureInplaceTextAnalysis.ts";
-import { ENCRYPTED_ICON, MELD_ENCRYPT_BLOCK_HEADER, MELD_ENCRYPT_FENCE_LANG, MELD_ENCRYPT_FENCE_LANG_LEGACY, _HINT, _PREFIXES, _PREFIX_ENCODE_DEFAULT, _PREFIX_ENCODE_DEFAULT_VISIBLE, _SUFFIXES, _SUFFIX_NO_COMMENT, _SUFFIX_WITH_COMMENT } from "./FeatureInplaceConstants.ts";
+import { ENCRYPTED_ICON, MELD_ENCRYPT_BLOCK_HEADER, MELD_ENCRYPT_FENCE_LANG, MELD_ENCRYPT_FENCE_LANG_LEGACY, _HINT, _LABEL, _PREFIXES, _PREFIX_ENCODE_DEFAULT, _PREFIX_ENCODE_DEFAULT_VISIBLE, _SUFFIXES, _SUFFIX_NO_COMMENT, _SUFFIX_WITH_COMMENT } from "./FeatureInplaceConstants.ts";
 
 type EncryptFence = { start: number; innerStart: number; inner: string; end: number };
 type EditorCipherContext = { editor: Editor; innerStart: EditorPosition; innerEnd: EditorPosition };
@@ -412,6 +412,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 				const encryptable = new Encryptable();
 				encryptable.text = emptyBlockLine != null ? typedText : editorHit.plainInner.replace(/\r\n/g, '\n');
 				encryptable.hint = hint;
+				encryptable.label = pwModal.resultLabel;
 				const encrypted = await this.encryptSelection(
 					editorHit.editor,
 					encryptable,
@@ -436,7 +437,8 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			const encodedText = this.encodeEncryption(
 				await crypto.encryptToBase64(emptyBlockLine != null ? typedText : range.plainInner.replace(/\r\n/g, '\n'), pw),
 				hint,
-				showReading
+				showReading,
+				pwModal.resultLabel
 			);
 			const latest = await this.plugin.app.vault.read(file);
 			const rangeAgain = this.findPlainEncryptFenceBlockRange(latest, innerTrimmed, emptyBlockLine);
@@ -465,26 +467,22 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 				return { lo: i, hi: i + cipherLine.length };
 			}
 		}
-		// Try every known marker: older text keeps its original prefix, new text gets the default one.
-		const b64 = decryptable.base64CipherText;
-		const body = decryptable.hint ? _HINT + decryptable.hint + _HINT + b64 : b64;
-		for (const prefix of _PREFIXES) {
-			for (const suffix of _SUFFIXES) {
-				const built = prefix + body + suffix;
-				const at = full.indexOf(built);
-				if (at >= 0) {
-					return { lo: at, hi: at + built.length };
-				}
-			}
-		}
-		const i = full.indexOf(b64);
+		// The cipher text is unique, so it is enough to find it and take the markers around it on the same line
+		const i = full.indexOf(decryptable.base64CipherText);
 		if (i < 0) {
 			return null;
 		}
 		const lineStart = i === 0 ? 0 : full.lastIndexOf('\n', i - 1) + 1;
 		const lineEndIdx = full.indexOf('\n', i);
-		const hi = lineEndIdx < 0 ? full.length : lineEndIdx;
-		return { lo: lineStart, hi };
+		const lineEnd = lineEndIdx < 0 ? full.length : lineEndIdx;
+		const open = full.lastIndexOf(ENCRYPTED_ICON, i);
+		const close = full.indexOf(ENCRYPTED_ICON, i);
+		if (open < lineStart || close < 0 || close >= lineEnd) {
+			return { lo: lineStart, hi: lineEnd };
+		}
+		const end = close + ENCRYPTED_ICON.length;
+		const isHidden = open - 2 >= lineStart && full.startsWith('%%', open - 2) && full.startsWith('%%', end);
+		return isHidden ? { lo: open - 2, hi: end + 2 } : { lo: open, hi: end };
 	}
 
 	/** Widen the encrypted text's range to the `encrypt` block around it, if there is one. */
@@ -623,7 +621,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		vaultApply: { file: TFile; start: number; end: number } | null
 	): Promise<boolean> {
 		return new Promise<boolean>((resolve) => {
-			const decryptModal = new DecryptModal(this.plugin.app, '🔓', decryptedText);
+			const decryptModal = new DecryptModal(this.plugin.app, '🔓', decryptedText, decryptable.label);
 			const applyResult = async (): Promise<void> => {
 				if (!decryptModal.decryptInPlace && !decryptModal.save) {
 					return;
@@ -652,7 +650,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 					} else if (decryptModal.save) {
 						await this.encryptSelection(
 							editorApply.editor,
-							{ text: decryptModal.text, hint: decryptable.hint },
+							{ text: decryptModal.text, hint: decryptable.hint, label: decryptModal.label },
 							password,
 							replaceRange.start,
 							replaceRange.end,
@@ -674,7 +672,8 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 						const encodedText = this.encodeEncryption(
 							await crypto.encryptToBase64(decryptModal.text, password),
 							decryptable.hint ?? '',
-							decryptable.showInReadingView
+							decryptable.showInReadingView,
+							decryptModal.label
 						);
 						insertion = this.wrapSelectionEncryptedBlock(encodedText, full, vaultApply.start, vaultApply.end);
 					}
@@ -1074,6 +1073,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 				const encryptable = new Encryptable();
 				encryptable.text = textToEncrypt;
 				encryptable.hint = hint;
+				encryptable.label = pwModal.resultLabel;
 
 				const encrypted = await this.encryptSelection(
 					editor,
@@ -1236,6 +1236,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 					const encryptable = new Encryptable();
 					encryptable.text = selectionText;
 					encryptable.hint = hint;
+				encryptable.label = pwModal.resultLabel;
 
 					const encrypted = await this.encryptSelection(
 						editor,
@@ -1280,7 +1281,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		finalSelectionEnd: EditorPosition,
 		showInReadingView: boolean
 	) {
-		const hintError = getInlineHintError(encryptable.hint);
+		const hintError = getInlineHintError(encryptable.hint) ?? getInlineLabelError(encryptable.label);
 		if (hintError) {
 			new Notice(hintError);
 			return false;
@@ -1290,7 +1291,8 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		const encodedText = this.encodeEncryption(
 			await crypto.encryptToBase64(encryptable.text, password),
 			encryptable.hint,
-			showInReadingView
+			showInReadingView,
+			encryptable.label
 		);
 		const wrapped = this.wrapSelectionEncryptedBlock(
 			encodedText,
@@ -1335,7 +1337,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		});
 	}
 
-	private encodeEncryption( encryptedText: string, hint: string = '', showInReadingView: boolean ): string {
+	private encodeEncryption( encryptedText: string, hint: string = '', showInReadingView: boolean, label: string = '' ): string {
 		if (
 			!_PREFIXES.some( (prefix) => encryptedText.includes(prefix) )
 			&& !_SUFFIXES.some( (suffix) => encryptedText.includes(suffix) )
@@ -1343,10 +1345,9 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			const prefix = showInReadingView ? _PREFIX_ENCODE_DEFAULT_VISIBLE : _PREFIX_ENCODE_DEFAULT;
 			const suffix = showInReadingView ? _SUFFIX_NO_COMMENT : _SUFFIX_WITH_COMMENT;
 
-			if ( hint.length > 0 ){
-				return prefix.concat(_HINT, hint, _HINT, encryptedText, suffix);
-			}
-			return prefix.concat(encryptedText, suffix);
+			const labelPart = label.length > 0 ? _LABEL + label + _LABEL : '';
+			const hintPart = hint.length > 0 ? _HINT + hint + _HINT : '';
+			return prefix.concat(labelPart, hintPart, encryptedText, suffix);
 		}
 		return encryptedText;
 	}
@@ -1355,4 +1356,5 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 class Encryptable{
 	text:string;
 	hint:string;
+	label?:string;
 }

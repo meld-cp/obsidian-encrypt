@@ -44,3 +44,6 @@ export const _SUFFIXES = [
 ]
 
 export const _HINT = '💡';
+
+/** Optional readable description of the encrypted text, stored before the hint. */
+export const _LABEL = '🏷️';

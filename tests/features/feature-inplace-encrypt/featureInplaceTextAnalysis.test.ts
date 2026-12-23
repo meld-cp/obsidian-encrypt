@@ -29,6 +29,22 @@ describe('FeatureInplaceTextAnalysis', () => {
 		});
 	});
 
+	describe('label', () => {
+		it.each([
+			['🏷️Bank🏷️AB==', { label: 'Bank', base64CipherText: 'AB==' }],
+			['🏷️Bank🏷️💡pet💡AB==', { label: 'Bank', hint: 'pet', base64CipherText: 'AB==' }],
+			['💡pet 🏷️💡AB==', { hint: 'pet 🏷️', base64CipherText: 'AB==' }],
+		])('reads %s', (content, expected) => {
+			for (const text of [_PREFIX_C_VISIBLE + content + _SUFFIX_NO_COMMENT, _PREFIX_C + content + _SUFFIX_WITH_COMMENT]) {
+				expect(new FeatureInplaceTextAnalysis(text).decryptable).toMatchObject(expected);
+			}
+		});
+
+		it('rejects a label that is not closed', () => {
+			expect(new FeatureInplaceTextAnalysis(_PREFIX_C + '🏷️Bank AB==' + _SUFFIX_WITH_COMMENT).canDecrypt).toBe(false);
+		});
+	});
+
 	describe('plain text (encryptable)', () => {
 		it('should detect plain text as encryptable', () => {
 			const analysis = new FeatureInplaceTextAnalysis('Hello, world!');

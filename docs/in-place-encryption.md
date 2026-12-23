@@ -12,6 +12,11 @@ This feature lets you encrypt a selected text within your note.
 Inline password hints cannot contain 💡 or 🔐, because these characters delimit
 the encrypted block and its hint.
 
+You can also add an optional label that says what the encrypted text is, such as
+`Bank login`. Like the password hint, **a label is not encrypted**: anyone who can
+open the note can read it. Labels cannot contain 🏷️, 💡, 🔐 or `%%`. You can add,
+change or remove a label later by decrypting the text and choosing **Save**.
+
 ## To Encrypt Selected Text
 
 ### Option 1: Use the Command Palette
