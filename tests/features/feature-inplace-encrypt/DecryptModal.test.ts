@@ -29,6 +29,7 @@ vi.mock('obsidian', () => {
 		click: () => unknown = () => {};
 		setButtonText(label: string) { this.label = label; return this; }
 		setDestructive() { return this; }
+		setClass() { return this; }
 		onClick(callback: () => unknown) { this.click = callback; return this; }
 	}
 	return {
@@ -47,6 +48,7 @@ vi.mock('obsidian', () => {
 		Setting: class {
 			settingEl = { querySelector: () => null };
 			constructor(_container: unknown) {}
+			setClass() { return this; }
 			setName() { return this; }
 			setDesc() { return this; }
 			addText(callback: (input: unknown) => void) {

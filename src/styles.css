@@ -145,6 +145,20 @@
 	resize: vertical;
 }
 
+.meld-encrypt-decrypt-actions .setting-item-info {
+	display: none;
+}
+
+.meld-encrypt-decrypt-actions .setting-item-control {
+	flex-wrap: wrap;
+	width: 100%;
+}
+
+/* Buttons before the others, at the other side of the popup */
+.meld-encrypt-decrypt-actions-left:not(:has(+ .meld-encrypt-decrypt-actions-left)) {
+	margin-inline-end: auto;
+}
+
 /* END FEATURE IN LINE */
 
 /* FEATURE ENCRYPTED MD */

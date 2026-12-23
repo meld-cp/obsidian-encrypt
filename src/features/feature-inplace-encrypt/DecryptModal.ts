@@ -52,12 +52,13 @@ export default class DecryptModal extends Modal {
 			;
 		}
 
-		const sActions = new Setting(contentEl);
+		const sActions = new Setting(contentEl).setClass('meld-encrypt-decrypt-actions');
 
 		if (!this.readOnly && this.canDecryptInPlace){
 			sActions.addButton( cb =>{
 				cb.setDestructive()
 				.setButtonText('Decrypt in-place')
+				.setClass('meld-encrypt-decrypt-actions-left')
 				.onClick( _ =>{
 					new ConfirmModal(this.app, 'The text will be written to the note unencrypted.', () => {
 						this.decryptInPlace = true;
