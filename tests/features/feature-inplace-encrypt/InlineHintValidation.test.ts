@@ -70,6 +70,8 @@ vi.mock('obsidian', () => {
 		Setting,
 		TextComponent: TextInput,
 		MarkdownView: class {},
+		TFile: class {},
+		normalizePath: (path: string) => path,
 		Notice: vi.fn(),
 		Modal: class {
 			modalEl = { classList: { add() {} } };
@@ -106,7 +108,7 @@ describe('inline password hint validation', () => {
 	let payload: string;
 	const replaceSelection = vi.fn((value: string) => { payload = value; });
 	const setSelection = vi.fn();
-	const editor = { replaceSelection, setSelection, focus: vi.fn() } as unknown as Editor;
+	const editor = { replaceSelection, setSelection, focus: vi.fn(), getValue: () => '', posToOffset: (pos: EditorPosition) => pos.ch, offsetToPos: (ch: number) => ({ line: 0, ch }) } as unknown as Editor;
 
 	beforeEach(() => {
 		vi.clearAllMocks();
@@ -115,7 +117,7 @@ describe('inline password hint validation', () => {
 		payload = '';
 		vi.stubGlobal('HTMLInputElement', class {});
 		feature = new FeatureInplaceEncrypt();
-		feature.plugin = { app: { workspace: { getActiveFile: () => ({ path: 'note.md' }) } } } as unknown as MeldEncrypt;
+		feature.plugin = { app: { vault: { getAbstractFileByPath: () => null }, workspace: { getActiveFile: () => ({ path: 'note.md' }) } } } as unknown as MeldEncrypt;
 		feature.pluginSettings = { rememberPassword: false, confirmPassword: false } as FeatureInplaceEncrypt['pluginSettings'];
 		feature.featureSettings = { showMarkerWhenReadingDefault: true, expandToWholeLines: false, markerSearchLimit: 10000 };
 		actions = feature as unknown as InlineActions;
@@ -216,15 +218,36 @@ describe('inline password hint validation', () => {
 		expect(await CryptoHelperFactory.BuildFromDecryptableOrThrow(parsed).decryptFromBase64(parsed.base64CipherText, 'pw')).toBe('secret');
 	});
 
+	it.each([true, false])('stores the label typed in the dialog (visible: %s)', async visible => {
+		feature.featureSettings.showMarkerWhenReadingDefault = visible;
+		actions.processSelection(false, editor, 'secret', start, end, 'encrypt');
+		await vi.waitFor(() => expect(ui.rows.length).toBeGreaterThan(0));
+		const labelRow = () => ui.rows.find(row => row.name === 'Optional label')!;
+		labelRow().input!.change('bad 🏷️ label');
+		confirm();
+		expect(ui.closed).toBe(0);
+		expect(labelRow().description).toContain('Labels cannot contain');
+
+		labelRow().input!.change(' My *bank* = login ');
+		hintRow().input!.change('pet');
+		confirm();
+		await vi.waitFor(() => expect(replaceSelection).toHaveBeenCalled());
+		const parsed = new FeatureInplaceTextAnalysis(payload).decryptable!;
+		expect(parsed).toMatchObject({ label: 'My *bank* = login', hint: 'pet', showInReadingView: visible, version: 3 });
+		expect(await CryptoHelperFactory.BuildFromDecryptableOrThrow(parsed).decryptFromBase64(parsed.base64CipherText, '')).toBe('secret');
+	});
+
 	it('does not re-save decrypted text with a reserved hint', async () => {
 		let dialog: DecryptModal | undefined;
 		vi.spyOn(DecryptModal.prototype, 'open').mockImplementation(function (this: DecryptModal) { dialog = this; });
 		const ciphertext = await CryptoHelperFactory.BuildDefault().encryptToBase64('secret', 'pw');
-		await actions.decryptSelection(editor, { version: 3, base64CipherText: ciphertext, hint: 'old 🔐 hint', showInReadingView: true }, 'pw', start, end);
+		void actions.decryptSelection(editor, { version: 3, base64CipherText: ciphertext, hint: 'old 🔐 hint', showInReadingView: true }, 'pw', start, end);
+		await vi.waitFor(() => expect(dialog).toBeDefined());
 		dialog!.save = true;
 		dialog!.text = 'edited secret';
 		await dialog!.onClose();
 
+		await vi.waitFor(() => expect(Notice).toHaveBeenCalled());
 		expect(replaceSelection).not.toHaveBeenCalled();
 		expect(Notice).toHaveBeenCalledWith(expect.stringContaining('cannot contain 💡 or 🔐'));
 	});
@@ -234,7 +257,8 @@ describe('inline password hint validation', () => {
 		vi.spyOn(DecryptModal.prototype, 'open').mockImplementation(function (this: DecryptModal) { dialog = this; });
 		const ciphertext = await CryptoHelperFactory.BuildDefault().encryptToBase64('secret', 'pw');
 		const parsed = new FeatureInplaceTextAnalysis(`🔐γ ${ciphertext} 🔐`).decryptable!;
-		await actions.decryptSelection(editor, parsed, 'pw', start, end);
+		void actions.decryptSelection(editor, parsed, 'pw', start, end);
+		await vi.waitFor(() => expect(dialog).toBeDefined());
 		dialog!.save = true;
 		dialog!.text = 'edited secret';
 		await dialog!.onClose();

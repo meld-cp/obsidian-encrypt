@@ -1,5 +1,5 @@
 import { Decryptable } from "./Decryptable.ts";
-import { _HINT, _PREFIXES, _PREFIX_A, _PREFIX_A_VISIBLE, _PREFIX_B, _PREFIX_B_VISIBLE, _PREFIX_C, _PREFIX_C_VISIBLE, _PREFIX_OBSOLETE, _PREFIX_OBSOLETE_VISIBLE, _SUFFIXES } from "./FeatureInplaceConstants.ts";
+import { _HINT, _LABEL, _PREFIXES, _PREFIX_A, _PREFIX_A_VISIBLE, _PREFIX_B, _PREFIX_B_VISIBLE, _PREFIX_C, _PREFIX_C_VISIBLE, _PREFIX_OBSOLETE, _PREFIX_OBSOLETE_VISIBLE, _SUFFIXES } from "./FeatureInplaceConstants.ts";
 
 export class FeatureInplaceTextAnalysis{
 	processedText:string;
@@ -71,11 +71,21 @@ export class FeatureInplaceTextAnalysis{
 		}
 
 		// remove markers from start and end	
-		const content = text.substring(this.prefix.length, text.length - this.suffix.length);
+		let content = text.substring(this.prefix.length, text.length - this.suffix.length);
 
 		if ( [..._PREFIXES, ..._SUFFIXES].some( (marker) => content.includes( marker )) ){
 			// content, itself has markers
 			return null;
+		}
+
+		// check if there is a label
+		if (content.startsWith(_LABEL)){
+			const endLabelMarker = content.indexOf(_LABEL, _LABEL.length);
+			if (endLabelMarker<0){
+				return null; // invalid format
+			}
+			result.label = content.substring(_LABEL.length, endLabelMarker);
+			content = content.substring(endLabelMarker + _LABEL.length);
 		}
 
 		// check if there is a hint

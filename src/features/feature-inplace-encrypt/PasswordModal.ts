@@ -1,12 +1,14 @@
 import { App, Modal, Setting } from 'obsidian';
 import { SessionPasswordService } from '../../services/SessionPasswordService.ts';
 import { PasswordForm } from '../../services/PasswordForm.ts';
-import { getInlineHintError } from './InlineHintValidation.ts';
+import { LABEL_DESCRIPTION } from './FeatureInplaceConstants.ts';
+import { getInlineHintError, getInlineLabelError } from './InlineHintValidation.ts';
 
 export default class PasswordModal extends Modal {
 	public resultConfirmed = false;
 	public resultPassword?: string | null = null;
 	public resultHint: string;
+	public resultLabel = '';
 	public resultShowInReadingView?: boolean | null = null;
 	public resultTextToEncrypt?: string | null = null;
 
@@ -31,6 +33,7 @@ export default class PasswordModal extends Modal {
 
 		let showInReadingView = this.showInReadingView;
 		let textToEncrypt = '';
+		let label = '';
 		this.setTitle(this.isEncrypting ? 'Encrypt text' : 'Decrypt text');
 		if (this.isEncrypting && SessionPasswordService.getLevel() === SessionPasswordService.LevelKeychain) {
 			new Setting(contentEl).setDesc(SessionPasswordService.keychainPasswordChangeExplanation);
@@ -45,14 +48,29 @@ export default class PasswordModal extends Modal {
 			validateHint: getInlineHintError,
 			onChange: () => this.invalidate(),
 			onSubmit: ({ password, hint }) => {
+				if (getInlineLabelError(label)) return;
 				this.resultPassword = password;
 				this.resultHint = hint;
+				this.resultLabel = label.trim();
 				this.resultShowInReadingView = showInReadingView;
 				this.resultTextToEncrypt = textToEncrypt;
 				this.resultConfirmed = true;
 				this.close();
 			},
 		});
+
+		const labelSetting = new Setting(contentEl)
+			.setName('Optional label')
+			.setDesc(LABEL_DESCRIPTION)
+			.addText(input => {
+				input.inputEl.placeholder = 'Label';
+				input.onChange(value => {
+					label = value;
+					this.invalidate();
+					labelSetting.setDesc(getInlineLabelError(label) ?? LABEL_DESCRIPTION);
+				});
+			});
+		if (!this.isEncrypting) labelSetting.settingEl.hide();
 
 		const visibilitySetting = new Setting(contentEl)
 			.setName('Show encrypted marker in reading view')
@@ -82,6 +100,7 @@ export default class PasswordModal extends Modal {
 		this.resultConfirmed = false;
 		this.resultPassword = null;
 		this.resultHint = '';
+		this.resultLabel = '';
 		this.resultShowInReadingView = null;
 		this.resultTextToEncrypt = '';
 	}

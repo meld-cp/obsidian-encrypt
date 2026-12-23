@@ -94,5 +94,7 @@ the password.
 | Expand selection to whole line | Include the entire line when encrypting a partial selection. Off by default. |
 | Search limit for markers | Maximum text distance to search backward for an opening marker and forward for a closing marker around the cursor. Default **10000** (text offsets, not lines). Increase for very large encrypted blocks if cursor-based detection fails, or select the complete block explicitly. Larger limits may make searches slower. |
 | By default, show encrypted marker when reading | Default visibility of the clickable 🔐 marker for new inline encryption. On by default. Change it in the encryption dialog for an individual block; changing this setting does not update existing blocks. |
+| Encrypted text style | What encrypted text shows in your notes: **Icons and names** (default), **Icons only** or **Names only**. Applies to all encrypted text right away. |
+| Names in all caps | Show the names as ENCRYPTED, LABEL and PASS-HINT. On by default. When off, they show as Encrypted, Label and Pass-Hint. |
 
 For password prompts, unreadable provider files, or missing inline markers, see [Troubleshooting and Recovery](troubleshooting-and-recovery.md).

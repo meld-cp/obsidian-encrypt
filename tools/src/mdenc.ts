@@ -6,6 +6,7 @@ import { CryptoHelperFactory } from '../../src/services/CryptoHelperFactory.ts';
 import { FileDataHelper, JsonFileEncoding } from "../../src/services/FileDataHelper.ts";
 import * as Constants from '../../src/services/Constants.ts';
 import * as InPlaceConstants from '../../src/features/feature-inplace-encrypt/FeatureInplaceConstants.ts';
+import { findEncryptFences, getFenceStart } from '../../src/features/feature-inplace-encrypt/EncryptFences.ts';
 import { FeatureInplaceTextAnalysis } from '../../src/features/feature-inplace-encrypt/featureInplaceTextAnalysis.ts';
 
 interface Listing {
@@ -53,6 +54,7 @@ interface InlineBlock {
     line: number;
     position: number;
     encryptedText: string;
+    label?: string;
 }
 
 type InlineDecryption = InlineBlock & (
@@ -88,6 +90,7 @@ async function* decryptInlineBlocks(content: string, passwords: string[]): Async
             continue;
         }
         const decryptable = analysis.decryptable;
+        block.label = decryptable.label;
         const helper = CryptoHelperFactory.BuildFromDecryptableOrNull(decryptable);
         if (helper == null) {
             yield { ...block, success: false, error: 'unknown format' };
@@ -214,7 +217,8 @@ class TestCommandHandler {
         }
 
         for await (const result of decryptInlineBlocks(listing.content, passwords)) {
-            const message = result.success ? `password #${result.match.passwordNumber}` : result.error;
+            const label = result.label ? `label "${result.label}", ` : '';
+            const message = label + (result.success ? `password #${result.match.passwordNumber}` : result.error);
             yield {
                 listing,
                 success: result.success,
@@ -310,6 +314,7 @@ class DecryptCommandHandler{
     
     async decryptInPlaceListing(listing: Listing, passwords: string[], outdir: string, dryrun: boolean) : Promise<DecryptResult> {
         const content = listing.content!;
+        const fences = findEncryptFences(content);
         const parts: string[] = [];
         let offset = 0;
         for await (const result of decryptInlineBlocks(content, passwords)) {
@@ -321,8 +326,12 @@ class DecryptCommandHandler{
                     outFile: undefined,
                 };
             }
-            parts.push(content.slice(offset, result.start), result.match.plaintext);
-            offset = result.end;
+            // An encrypt block is replaced as a whole, like "Decrypt in-place" does in Obsidian
+            const fence = fences.find(f => f.inner.trim() === content.slice(result.start, result.end) && result.start >= f.innerStart && result.end <= f.end);
+            const start = fence ? getFenceStart(content, fence) : result.start;
+            const end = fence ? fence.start + content.slice(fence.start, fence.end).replace(/\r?\n$/, '').length : result.end;
+            parts.push(content.slice(offset, start), result.match.plaintext);
+            offset = end;
         }
         parts.push(content.slice(offset));
 

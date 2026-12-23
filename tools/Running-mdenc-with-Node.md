@@ -115,7 +115,9 @@ performs decryption checks without writing output.
 
 Recovery replaces only blocks found in the original encrypted input. It
 preserves recovered text literally, including 🔐 markers, encrypted-looking
-text, and sequences such as `$&`. Each inline note is fully decrypted before
+text, and sequences such as `$&`. An `encrypt` code block that holds encrypted text
+is replaced as a whole, without its fences. `check` shows the label of labeled text.
+Each inline note is fully decrypted before
 its output is written, so a failed block leaves existing output for that note
 untouched. Other notes may already have been recovered when a failure occurs.
 

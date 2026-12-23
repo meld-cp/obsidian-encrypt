@@ -54,8 +54,46 @@
 	min-width: 0;
 }
 
-.meld-encrypt-inline-reading-marker {
+.meld-encrypt-marker {
+	padding: 0 0.4em;
+	box-shadow: inset 0 0 0 1px var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	background-color: var(--background-secondary);
+	color: var(--text-normal);
 	cursor: pointer;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	box-decoration-break: clone;
+	-webkit-box-decoration-break: clone;
+}
+
+.meld-encrypt-marker:hover {
+	background-color: var(--background-modifier-hover);
+}
+
+.meld-encrypt-marker-name {
+	color: var(--text-muted);
+	font-size: 0.85em;
+	font-weight: 600;
+	text-transform: uppercase;
+}
+
+.meld-encrypt-marker-title-case .meld-encrypt-marker-name {
+	text-transform: none;
+}
+
+.meld-encrypt-marker-hide-names .meld-encrypt-marker-name,
+.meld-encrypt-marker-hide-icons .meld-encrypt-marker-icon {
+	display: none;
+}
+
+.meld-encrypt-fenced-marker {
+	margin: 0.5em 0;
+}
+
+/* "Show encrypted marker in reading view" is off for this block. It stays visible while editing. */
+.markdown-preview-view .meld-encrypt-fence-hidden {
+	display: none;
 }
 
 .meld-encrypt-password-modal textarea {
@@ -66,6 +104,20 @@
 	width: 100%;
 	min-height: 3em;
 	resize: vertical;
+}
+
+.meld-encrypt-decrypt-actions .setting-item-info {
+	display: none;
+}
+
+.meld-encrypt-decrypt-actions .setting-item-control {
+	flex-wrap: wrap;
+	width: 100%;
+}
+
+/* Buttons before the others, at the other side of the popup */
+.meld-encrypt-decrypt-actions-left:not(:has(+ .meld-encrypt-decrypt-actions-left)) {
+	margin-inline-end: auto;
 }
 
 /* END FEATURE IN LINE */

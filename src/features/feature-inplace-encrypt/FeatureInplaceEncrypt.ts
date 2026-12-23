@@ -1,17 +1,26 @@
-import { Editor, EditorPosition, Notice, MarkdownPostProcessorContext, MarkdownView } from "obsidian";
+import { Editor, EditorPosition, MarkdownView, MarkdownPostProcessorContext, normalizePath, Notice, TFile } from "obsidian";
 import DecryptModal from "./DecryptModal.ts";
 import { IMeldEncryptPluginFeature } from "../IMeldEncryptPluginFeature.ts";
 import MeldEncrypt from "../../main.ts";
 import { IMeldEncryptPluginSettings } from "../../settings/MeldEncryptPluginSettings.ts";
-import { IFeatureInplaceEncryptSettings } from "./IFeatureInplaceEncryptSettings.ts";
+import { IFeatureInplaceEncryptSettings, MarkerStyle } from "./IFeatureInplaceEncryptSettings.ts";
 import PasswordModal from "./PasswordModal.ts";
+import PluginPasswordModal from '../../PluginPasswordModal.ts';
 import { UiHelper } from "../../services/UiHelper.ts";
-import { SessionPasswordService } from "../../services/SessionPasswordService.ts";
+import { PasswordAndHint, SessionPasswordService } from "../../services/SessionPasswordService.ts";
 import { CryptoHelperFactory } from "../../services/CryptoHelperFactory.ts";
 import { Decryptable } from "./Decryptable.ts";
-import { getInlineHintError } from './InlineHintValidation.ts';
+import { findEncryptFences, getFenceStart } from './EncryptFences.ts';
+import { encryptedMarkerExtension } from './EncryptedMarkerExtension.ts';
+import { applyMarkerStyle, createEncryptedMarker, replaceEncryptedText } from './EncryptedMarker.ts';
+import { getInlineHintError, getInlineLabelError } from './InlineHintValidation.ts';
 import { FeatureInplaceTextAnalysis } from "./featureInplaceTextAnalysis.ts";
-import { ENCRYPTED_ICON, _HINT, _PREFIXES, _PREFIX_ENCODE_DEFAULT, _PREFIX_ENCODE_DEFAULT_VISIBLE, _SUFFIXES, _SUFFIX_NO_COMMENT, _SUFFIX_WITH_COMMENT } from "./FeatureInplaceConstants.ts";
+import { ENCRYPTED_ICON, MELD_ENCRYPT_FENCE_LANG, MELD_ENCRYPT_FENCE_LANG_LEGACY, _HINT, _LABEL, _PREFIXES, _PREFIX_ENCODE_DEFAULT, _PREFIX_ENCODE_DEFAULT_VISIBLE, _SUFFIXES, _SUFFIX_NO_COMMENT, _SUFFIX_WITH_COMMENT } from "./FeatureInplaceConstants.ts";
+
+type EditorCipherContext = { editor: Editor; innerStart: EditorPosition; innerEnd: EditorPosition };
+
+/** Encrypted text whose decrypted text is open in the popup. `editorContext` is null when the note is not being edited. */
+type OpenCipher = { decryptable: Decryptable; password: string; editorContext: EditorCipherContext | null; cipherLine?: string };
 
 enum EncryptOrDecryptMode{
 	Encrypt = 'encrypt',
@@ -28,9 +37,22 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		this.pluginSettings = settings;
 		this.featureSettings = settings.featureInplaceEncrypt;
 
+		this.updateMarkerStyle();
+		this.plugin.registerEvent(this.plugin.app.workspace.on('window-open', window => this.updateMarkerStyle(window.doc.body)));
+
 		this.plugin.registerMarkdownPostProcessor(
 			(el,ctx) => this.processEncryptedCodeBlockProcessor(el, ctx)
 		);
+
+		this.plugin.registerEditorExtension(encryptedMarkerExtension((path, encryptedText) => {
+			const decryptable = new FeatureInplaceTextAnalysis(encryptedText).decryptable;
+			this.runModalAction(() => this.handleReadingIndicatorClick(path, decryptable, encryptedText));
+		}));
+
+		const renderEncryptFence = (source: string, el: HTMLElement, ctx: MarkdownPostProcessorContext) =>
+			this.renderEncryptFenceBlock(source, el, ctx);
+		this.plugin.registerMarkdownCodeBlockProcessor(MELD_ENCRYPT_FENCE_LANG, renderEncryptFence);
+		this.plugin.registerMarkdownCodeBlockProcessor(MELD_ENCRYPT_FENCE_LANG_LEGACY, renderEncryptFence);
 
 		plugin.addCommand({
 			id: 'in-place-encrypt',
@@ -44,6 +66,13 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			name: 'Decrypt',
 			icon: 'lock-keyhole-open',
 			editorCheckCallback: (checking, editor, view) => this.processDecryptCommand( checking, editor )
+		});
+
+		plugin.addCommand({
+			id: 'in-place-insert-encrypted',
+			name: 'Insert encrypted text',
+			icon: 'lock-keyhole',
+			editorCheckCallback: (checking, editor, view) => this.processInsertCommand( checking, editor )
 		});
 
 		this.plugin.addRibbonIcon(
@@ -70,98 +99,228 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			}
 		);
 
+		// Only needed when the plugin is enabled or updated while notes are already open
+		if (plugin.app.workspace.layoutReady) {
+			this.runModalAction(() => this.redrawOpenNotes());
+		}
+
+	}
+
+	/**
+	 * Obsidian keeps callouts and tables it has already drawn in live preview when a plugin is enabled or updated.
+	 * Opening the note again in the same tab draws them again.
+	 */
+	private async redrawOpenNotes(): Promise<void> {
+		for (const leaf of this.plugin.app.workspace.getLeavesOfType('markdown')) {
+			const view = leaf.view;
+			if (!(view instanceof MarkdownView) || view.getMode() !== 'source' || !view.editor.getValue().includes(ENCRYPTED_ICON)) {
+				continue;
+			}
+			const hadFocus = view.editor.hasFocus();
+			const state = leaf.getViewState();
+			const position: unknown = leaf.getEphemeralState();
+			await leaf.setViewState({ type: 'empty' });
+			await leaf.setViewState(state, position);
+			if (hadFocus && leaf.view instanceof MarkdownView) {
+				leaf.view.editor.focus();
+			}
+		}
 	}
 
 	onunload(){
-
+		this.getWindowBodies().forEach(body => applyMarkerStyle(body));
 	}
 
-	private replaceMarkersRecursive( node: Node, rlevel: number = 0 ) : Node[] {
-		
-		if ( node.instanceOf( HTMLElement ) ){
-			for( const n of Array.from(node.childNodes) ){
-				const childNodes = this.replaceMarkersRecursive( n, rlevel+1 );
-				n.replaceWith( ...childNodes );
-			}
-			return [node];
-		}
-
-		if ( node.instanceOf(Text) ){
-			
-			const text = node.textContent;
-
-			if ( !text.contains( '🔐' ) ){
-				return [node];
-			}
-
-			const reInplaceMatcher = /🔐(.*?)🔐/g;
-
-			const splits = text.split( reInplaceMatcher );
-			
-			const nodes : Node[] = [];
-
-			for (let i = 0; i < splits.length; i++) {
-				const t = splits[i];
-				if (  i % 2 != 0 ){
-					// odd indexes have indicators
-					const node = createSpan({
-						cls: 'meld-encrypt-inline-reading-marker',
-						text: '🔐',
-						attr: {
-							'data-meld-encrypt-encrypted' : `🔐${t}🔐`
-						}
-					})
-					nodes.push( node );
-				} else {
-					nodes.push( new Text( t ) );
-				}
-			}
-
-			return nodes;
-
-		}
-
-		return [node];
+	/** Main window and any pop-out windows. */
+	private getWindowBodies(): Set<HTMLElement> {
+		const workspace = this.plugin.app.workspace;
+		const bodies = new Set([workspace.containerEl.ownerDocument.body]);
+		workspace.iterateAllLeaves(leaf => { bodies.add(leaf.view.containerEl.ownerDocument.body); });
+		return bodies;
 	}
 
-	private async processEncryptedCodeBlockProcessor(el: HTMLElement, ctx: MarkdownPostProcessorContext){
-		const replacementNodes = this.replaceMarkersRecursive(el);
-		el.replaceWith( ...replacementNodes );
-		// bind events
-		const elIndicators = el.querySelectorAll('.meld-encrypt-inline-reading-marker');
-		this.bindReadingIndicatorEventHandlers( ctx.sourcePath, elIndicators );
+	private updateMarkerStyle(...newBodies: HTMLElement[]): void {
+		const { markerStyle, markerNamesInCaps } = this.featureSettings;
+		[...this.getWindowBodies(), ...newBodies].forEach(body => applyMarkerStyle(body, markerStyle, markerNamesInCaps));
 	}
 
-	private bindReadingIndicatorEventHandlers( sourcePath: string, elements: NodeListOf<Element> ){
-		elements.forEach( el => {
-			const htmlEl = el as HTMLElement;
-			if ( htmlEl == null ){
-				return;
-			}
-			
-			htmlEl.onClickEvent( async (ev) => {
-				const targetEl = ev.target as HTMLElement;
-				if ( targetEl == null ){
-					return;
-				}
-				const encryptedText = targetEl.dataset['meldEncryptEncrypted'] as string;
-				if ( encryptedText == null ){
-					return;
-				}
-				const selectionAnalysis = new FeatureInplaceTextAnalysis( encryptedText );
-				await this.handleReadingIndicatorClick( sourcePath, selectionAnalysis.decryptable );
+	private processEncryptedCodeBlockProcessor(el: HTMLElement, ctx: MarkdownPostProcessorContext){
+		replaceEncryptedText(el, (marker, encryptedText) => {
+			marker.onClickEvent(() => {
+				const decryptable = new FeatureInplaceTextAnalysis(encryptedText).decryptable;
+				this.runModalAction(async () => this.handleReadingIndicatorClick(
+					ctx.sourcePath,
+					decryptable && await this.findSourceDecryptable(ctx.sourcePath, decryptable)
+				));
 			});
-		} );
+		});
 	}
 
-	private async handleReadingIndicatorClick( path: string, decryptable?:Decryptable ){
-		// indicator click handler
+	/** The encrypted text as written in the note. Rendering drops formatting characters from labels and hints. */
+	private async findSourceDecryptable(path: string, decryptable: Decryptable): Promise<Decryptable> {
+		const file = this.plugin.app.vault.getAbstractFileByPath(path);
+		const sources = this.plugin.app.workspace.getLeavesOfType('markdown')
+			.map(leaf => leaf.view)
+			.filter(view => view instanceof MarkdownView && view.file?.path === path && view.getMode() === 'source')
+			.map(view => (view as MarkdownView).editor.getValue());
+		if (file instanceof TFile) {
+			sources.push(await this.plugin.app.vault.read(file));
+		}
+		// "==" at the end may have been taken for highlighting
+		const base64CipherText = decryptable.base64CipherText.replace(/=+$/, '');
+		for (const source of sources) {
+			const range = this.resolveCipherInnerOffsets(source, { ...decryptable, base64CipherText });
+			const original = range && new FeatureInplaceTextAnalysis(source.slice(range.lo, range.hi)).decryptable;
+			if (original) {
+				return original;
+			}
+		}
+		return decryptable;
+	}
+
+	private renderEncryptFenceBlock(
+		source: string,
+		el: HTMLElement,
+		ctx: MarkdownPostProcessorContext
+	): void {
+		el.empty();
+		el.addClass('meld-encrypt-skip-marker-replace');
+		const innerTrim = source.trim();
+		const analysis = new FeatureInplaceTextAnalysis(innerTrim);
+		const path = ctx.sourcePath;
+
+		if (analysis.canDecrypt && analysis.decryptable != null) {
+			el.toggleClass('meld-encrypt-fence-hidden', !analysis.decryptable.showInReadingView);
+			const decryptable = analysis.decryptable;
+			const marker = createEncryptedMarker(innerTrim);
+			marker.onClickEvent((ev) => {
+				ev.preventDefault();
+				void this.handleReadingIndicatorClick(path, decryptable, innerTrim);
+			});
+			el.createDiv({ cls: 'meld-encrypt-fenced-marker' }).append(marker);
+			return;
+		}
+
+		// Only encrypted blocks are special. Anything else is shown as an ordinary code block.
+		el.createEl('pre').createEl('code', { text: source });
+	}
+
+	/**
+	 * Leave out the line break at the end of a selection, and the list or quote marker at the start of it when
+	 * neighbouring lines belong to the same list, quote or callout, so the encrypted text stays inside.
+	 */
+	private getRangeToEncrypt(full: string, start: number, end: number): { start: number; end: number } {
+		const selected = full.slice(start, end);
+		if (selected.trim().length > 0) {
+			end -= this.getTrailingLineBreak(full, start, end).length;
+		}
+		if (start > 0 && full.charAt(start - 1) !== '\n') {
+			return { start, end };
+		}
+		const marker = /^(?:[ \t]*(?:>|[-*+][ \t]|\d+[.)][ \t]))+[ \t]*(?:\[[^\]\n]\][ \t]+)?|^[ \t]+/;
+		const prefix = full.slice(start, end).match(marker)?.[0];
+		const lineBefore = full.slice(0, Math.max(start - 1, 0)).split('\n').pop() ?? '';
+		const lineAfter = full.slice(end).split('\n')[1] ?? '';
+		if (prefix == null || !(marker.test(lineBefore) || marker.test(lineAfter))) {
+			return { start, end };
+		}
+		return { start: start + prefix.length, end };
+	}
+
+	/** Text to put in place of full[start, end): the encrypted text itself, or a block if that range is already an encrypted one. */
+	private wrapSelectionEncryptedBlock(encodedPayload: string, full: string, start: number, end: number): string {
+		const lineBreak = this.getTrailingLineBreak(full, start, end);
+		const isBlock = findEncryptFences(full).some(fence =>
+			fence.inner.includes(ENCRYPTED_ICON)
+			&& getFenceStart(full, fence) === start
+			&& (end === fence.end || end === fence.end - this.getTrailingLineBreak(full, fence.start, fence.end).length)
+		);
+		if (!isBlock) {
+			return encodedPayload + lineBreak;
+		}
+		return (
+			'```'
+			+ MELD_ENCRYPT_FENCE_LANG
+			+ '\n'
+			+ encodedPayload
+			+ '\n'
+			+ '```'
+			+ ( lineBreak.length > 0 ? '\n' : '' )
+		);
+	}
+
+	/** Line break at the end of full[start, end), which has to survive when that range is replaced. */
+	private getTrailingLineBreak(full: string, start: number, end: number): string {
+		return full.slice(start, end).match(/\r?\n$/)?.[0] ?? '';
+	}
+
+	/** Locate cipher in raw markdown: exact line, then full line containing base64 (spacing / line endings). */
+	private resolveCipherInnerOffsets(
+		full: string,
+		decryptable: Decryptable,
+		cipherLine?: string
+	): { lo: number; hi: number } | null {
+		if (cipherLine != null && cipherLine.length > 0) {
+			const i = full.indexOf(cipherLine);
+			if (i >= 0) {
+				return { lo: i, hi: i + cipherLine.length };
+			}
+		}
+		// The cipher text is unique, so it is enough to find it and take the markers around it on the same line
+		const i = full.indexOf(decryptable.base64CipherText);
+		if (i < 0) {
+			return null;
+		}
+		const lineStart = i === 0 ? 0 : full.lastIndexOf('\n', i - 1) + 1;
+		const lineEndIdx = full.indexOf('\n', i);
+		const lineEnd = lineEndIdx < 0 ? full.length : lineEndIdx;
+		const open = full.lastIndexOf(ENCRYPTED_ICON, i);
+		const close = full.indexOf(ENCRYPTED_ICON, i);
+		if (open < lineStart || close < 0 || close >= lineEnd) {
+			return { lo: lineStart, hi: lineEnd };
+		}
+		const end = close + ENCRYPTED_ICON.length;
+		const isHidden = open - 2 >= lineStart && full.startsWith('%%', open - 2) && full.startsWith('%%', end);
+		return isHidden ? { lo: open - 2, hi: end + 2 } : { lo: open, hi: end };
+	}
+
+	/** Widen the encrypted text's range to the `encrypt` block around it, if there is one. */
+	private resolveDecryptFenceReplaceOffsets(
+		full: string,
+		innerLo: number,
+		innerHi: number
+	): { start: number; end: number } {
+		const fence = findEncryptFences(full).find(
+			f => innerLo < f.innerStart + f.inner.length && innerHi > f.innerStart
+		);
+		if (fence == null) {
+			return { start: innerLo, end: innerHi };
+		}
+		return { start: getFenceStart(full, fence), end: fence.end };
+	}
+
+	private expandMeldEncryptedFenceIfAny(
+		editor: Editor,
+		innerStart: EditorPosition,
+		innerEnd: EditorPosition
+	): { start: EditorPosition; end: EditorPosition } {
+		const full = editor.getValue();
+		const a = editor.posToOffset(innerStart);
+		const b = editor.posToOffset(innerEnd);
+		const span = this.resolveDecryptFenceReplaceOffsets(full, a, b);
+		return {
+			start: editor.offsetToPos(span.start),
+			end: editor.offsetToPos(span.end),
+		};
+	}
+
+	private async handleReadingIndicatorClick( path: string, decryptable?:Decryptable, cipherLine?: string ){
 		if (decryptable == null){
 			new Notice('❌ Decryption failed!');
 			return;
 		}
 
-		if ( await this.showDecryptedTextIfPasswordKnown( path, decryptable ) ){
+		if ( await this.showDecryptedTextIfPasswordKnown( path, decryptable, cipherLine ) ){
 			return;
 		}
 
@@ -171,41 +330,220 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			return;
 		}
 
-		// decrypt
-		if ( await this.showDecryptedResultForPassword( decryptable, pw ) ){
-			SessionPasswordService.putByPath(
-				{
-					password: pw,
-					hint: decryptable.hint
-				},
-				path
-			);
-		}else{
+		// Remember the password before the popup opens, because it can be changed there
+		const remember = () => SessionPasswordService.putByPath({ password: pw, hint: decryptable.hint }, path);
+		if ( !await this.showDecryptedResultForPassword( path, decryptable, pw, cipherLine, remember ) ){
 			new Notice('❌ Decryption failed!');
 		}
 
 	}
+
+	private resolveEditorCipherRange(
+		path: string,
+		decryptable: Decryptable,
+		cipherLine?: string
+	): EditorCipherContext | null {
+		const targetPath = normalizePath(path);
+		const leaves = this.plugin.app.workspace.getLeavesOfType('markdown');
+		for (const leaf of leaves) {
+			const view = leaf.view;
+			if (!(view instanceof MarkdownView) || !view.file || normalizePath(view.file.path) !== targetPath) {
+				continue;
+			}
+			if (view.getMode() !== 'source') {
+				continue; // changes to the hidden editor of a reading view are not saved
+			}
+			const editor = view.editor;
+			const inner = this.resolveCipherInnerOffsets(editor.getValue(), decryptable, cipherLine);
+			if (inner == null) {
+				continue;
+			}
+			return {
+				editor,
+				innerStart: editor.offsetToPos(inner.lo),
+				innerEnd: editor.offsetToPos(inner.hi),
+			};
+		}
+		return null;
+	}
+
+	private async resolveVaultDecryptReplaceRange(
+		path: string,
+		decryptable: Decryptable,
+		cipherLine?: string
+	): Promise<{ file: TFile; full: string; start: number; end: number } | null> {
+		const af = this.plugin.app.vault.getAbstractFileByPath(path);
+		if (!(af instanceof TFile)) {
+			return null;
+		}
+		const full = await this.plugin.app.vault.read(af);
+		const inner = this.resolveCipherInnerOffsets(full, decryptable, cipherLine);
+		if (inner == null) {
+			return null;
+		}
+		const span = this.resolveDecryptFenceReplaceOffsets(full, inner.lo, inner.hi);
+		return { file: af, full, start: span.start, end: span.end };
+	}
+
+	/** Put text in the place of the encrypted text, in the open editor or else on disk. Returns false if it wasn't found. */
+	private async replaceCipher(path: string | null, cipher: OpenCipher, text: string, isEncrypted: boolean): Promise<boolean> {
+		const getInsertion = (full: string, start: number, end: number) => isEncrypted
+			? this.wrapSelectionEncryptedBlock(text, full, start, end)
+			: text + this.getTrailingLineBreak(full, start, end);
+
+		if (cipher.editorContext != null) {
+			const { editor, innerStart, innerEnd } = cipher.editorContext;
+			const range = this.expandMeldEncryptedFenceIfAny(editor, innerStart, innerEnd);
+			const start = editor.posToOffset(range.start);
+			const insertion = getInsertion(editor.getValue(), start, editor.posToOffset(range.end));
+			editor.setSelection(range.start, range.end);
+			editor.replaceSelection(insertion);
+			const newStart = start + insertion.indexOf(text);
+			cipher.editorContext = {
+				editor,
+				innerStart: editor.offsetToPos(newStart),
+				innerEnd: editor.offsetToPos(newStart + text.length),
+			};
+			return true;
+		}
+
+		// Look it up again each time, because the note can change while the popup is open
+		const range = path == null ? null : await this.resolveVaultDecryptReplaceRange(path, cipher.decryptable, cipher.cipherLine);
+		if (range == null) {
+			new Notice('Could not update the note (cipher text not found on disk).');
+			return false;
+		}
+		const { file, full, start, end } = range;
+		await this.plugin.app.vault.modify(file, full.slice(0, start) + getInsertion(full, start, end) + full.slice(end));
+		return true;
+	}
+
+	/** Encrypt text and put it in the place of the encrypted text. */
+	private async reencryptCipher(
+		path: string | null,
+		cipher: OpenCipher,
+		text: string,
+		label: string | undefined,
+		{ password, hint }: PasswordAndHint
+	): Promise<boolean> {
+		const markerError = getInlineHintError(hint) ?? getInlineLabelError(label);
+		if (markerError) {
+			new Notice(markerError);
+			return false;
+		}
+		const { showInReadingView } = cipher.decryptable;
+		const base64CipherText = await CryptoHelperFactory.BuildDefault().encryptToBase64(text, password);
+		const encodedText = this.encodeEncryption(base64CipherText, hint, showInReadingView, label);
+		if (!await this.replaceCipher(path, cipher, encodedText, true)) {
+			return false;
+		}
+		cipher.decryptable = { ...cipher.decryptable, base64CipherText, hint, label };
+		cipher.password = password;
+		cipher.cipherLine = undefined;
+		return true;
+	}
+
+	/** Same Decrypt modal as the editor command (Save / Copy / Decrypt in-place); prefers live editor, else vault. */
+	private async presentDecryptModal(path: string | null, decryptedText: string, cipher: OpenCipher): Promise<boolean> {
+		return new Promise<boolean>((resolve) => {
+			const decryptModal = new DecryptModal(this.plugin.app, '🔓', decryptedText, cipher.decryptable.label);
+			let passwordChange = Promise.resolve();
+
+			const applyNewPassword = async (newPassword: PasswordAndHint): Promise<void> => {
+				const passwordChanged = newPassword.password !== cipher.password;
+				const hintChanged = newPassword.hint !== (cipher.decryptable.hint ?? '');
+				if (!passwordChanged && !hintChanged) {
+					new Notice('Nothing was changed');
+					return;
+				}
+				try {
+					// The text and label as last saved. Edits in the popup are only written by its Save button.
+					if (await this.reencryptCipher(path, cipher, decryptedText, cipher.decryptable.label, newPassword)) {
+						if (path != null) SessionPasswordService.putByPath(newPassword, path);
+						new Notice(!hintChanged ? 'Password changed' : passwordChanged ? 'Password & hint changed' : 'Hint changed');
+					}
+				} catch (error) {
+					console.error('Failed to change password', error);
+					new Notice(passwordChanged ? 'Password wasn\'t changed' : 'Hint wasn\'t changed');
+				}
+			};
+			decryptModal.changePassword = async () => {
+				const newPassword = await new PluginPasswordModal(
+					this.plugin.app,
+					'Change password',
+					/*isEncrypting*/ true,
+					/*confirmPassword*/ true,
+					{ password: cipher.password, hint: cipher.decryptable.hint ?? '' },
+					SessionPasswordService.getLevel() === SessionPasswordService.LevelKeychain
+						? SessionPasswordService.keychainPasswordChangeExplanation : undefined,
+					getInlineHintError,
+					'Confirm'
+				).openAsync().catch(() => null);
+				if (newPassword == null) return;
+				passwordChange = applyNewPassword(newPassword);
+				await passwordChange;
+			};
+
+			const applyResult = async (): Promise<void> => {
+				if (!decryptModal.decryptInPlace && !decryptModal.save) {
+					return;
+				}
+				await passwordChange;
+				cipher.editorContext?.editor.focus();
+				if (decryptModal.decryptInPlace) {
+					await this.replaceCipher(path, cipher, decryptModal.text, false);
+				} else {
+					await this.reencryptCipher(path, cipher, decryptModal.text, decryptModal.label, {
+						password: cipher.password,
+						hint: cipher.decryptable.hint ?? '',
+					});
+				}
+			};
+			decryptModal.onClose = () => this.runModalAction(async () => {
+				try {
+					await applyResult();
+				} finally {
+					resolve(true);
+				}
+			});
+			decryptModal.open();
+		});
+	}
+
+	private async openDecryptModalForInPlaceEditor(
+		editor: Editor,
+		decryptable: Decryptable,
+		password: string,
+		selectionStart: EditorPosition,
+		selectionEnd: EditorPosition,
+		decryptedText: string
+	): Promise<boolean> {
+		const active = this.plugin.app.workspace.getActiveFile();
+		return this.presentDecryptModal(active?.path ?? null, decryptedText, {
+			decryptable,
+			password,
+			editorContext: { editor, innerStart: selectionStart, innerEnd: selectionEnd },
+		});
+	}
 	
-	private async showDecryptedResultForPassword( decryptable: Decryptable, pw:string ): Promise<boolean> {
+	private async showDecryptedResultForPassword(
+		vaultPath: string,
+		decryptable: Decryptable,
+		pw: string,
+		cipherLine?: string,
+		onDecrypted?: () => void
+	): Promise<boolean> {
 		const crypto =  CryptoHelperFactory.BuildFromDecryptableOrThrow( decryptable );
 
 		const decryptedText = await crypto.decryptFromBase64( decryptable.base64CipherText, pw );
 
-		// show result
 		if (decryptedText === null) {
 			return false;
 		}
-		
-		return new Promise<boolean>( (resolve) => {
-			const decryptModal = new DecryptModal(this.plugin.app, '🔓', decryptedText );
-			decryptModal.readOnly = true;
-			decryptModal.onClose = () =>{
-				resolve(true);
-			}
-			decryptModal.open();
-		} )
-			
-			
+
+		const editorContext = this.resolveEditorCipherRange(vaultPath, decryptable, cipherLine);
+		onDecrypted?.();
+		return this.presentDecryptModal(vaultPath, decryptedText, { decryptable, password: pw, editorContext, cipherLine });
 	}
 
 	private async fetchPasswordFromUser( hint:string ): Promise<string|null|undefined> {
@@ -230,11 +568,17 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		} );
 	}
 
-	private async showDecryptedTextIfPasswordKnown( filePath: string, decryptable: Decryptable ) : Promise<boolean> {
+	private async showDecryptedTextIfPasswordKnown(
+		filePath: string,
+		decryptable: Decryptable,
+		cipherLine?: string
+	) : Promise<boolean> {
 		const bestGuessPasswordAndHint = await SessionPasswordService.getByPathAsync(filePath);
 		return await this.showDecryptedResultForPassword(
+			filePath,
 			decryptable,
-			bestGuessPasswordAndHint.password
+			bestGuessPasswordAndHint.password,
+			cipherLine
 		);
 	}
 
@@ -277,6 +621,33 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 					render: row => {
 						row.addToggle(toggle => toggle.setValue(this.featureSettings.showMarkerWhenReadingDefault).onChange(async value => {
 							this.featureSettings.showMarkerWhenReadingDefault = value;
+							await saveSettingCallback();
+						}));
+					},
+				},
+				{
+					name: 'Encrypted text style',
+					desc: 'What encrypted text shows in your notes. The label and password hint only show when they are set.',
+					render: row => {
+						row.addDropdown(dropdown => dropdown
+							.addOption('full', 'Icons and names')
+							.addOption('icons', 'Icons only')
+							.addOption('names', 'Names only')
+							.setValue(this.featureSettings.markerStyle ?? 'full')
+							.onChange(async value => {
+								this.featureSettings.markerStyle = value as MarkerStyle;
+								this.updateMarkerStyle();
+								await saveSettingCallback();
+							}));
+					},
+				},
+				{
+					name: 'Names in all caps',
+					desc: 'Show the names as ENCRYPTED, LABEL and PASS-HINT. When off: Encrypted, Label and Pass-Hint.',
+					render: row => {
+						row.addToggle(toggle => toggle.setValue(this.featureSettings.markerNamesInCaps ?? true).onChange(async value => {
+							this.featureSettings.markerNamesInCaps = value;
+							this.updateMarkerStyle();
 							await saveSettingCallback();
 						}));
 					},
@@ -339,6 +710,9 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		}
 			
 		// get selection to encrypt
+		const range = this.getRangeToEncrypt(editor.getValue(), editor.posToOffset(startPos), editor.posToOffset(endPos));
+		startPos = editor.offsetToPos(range.start);
+		endPos = editor.offsetToPos(range.end);
 		const selectionText = editor.getRange(startPos, endPos);
 
 		// check have not selected encrypted text or part of it
@@ -365,6 +739,40 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			endPos,
 			EncryptOrDecryptMode.Encrypt
 		);
+	}
+
+	/** Ask for text in the popup and insert it encrypted at the cursor, or in place of the empty `encrypt` block the cursor is in. */
+	private processInsertCommand(
+		checking: boolean,
+		editor: Editor
+	): boolean {
+		const pos = editor.getCursor('to');
+		if (checking) {
+			return this.promptForTextToEncrypt(checking, editor, pos);
+		}
+
+		const full = editor.getValue();
+		const offset = editor.posToOffset(pos);
+		const fence = findEncryptFences(full).find(
+			f => offset >= f.start && offset <= f.end - this.getTrailingLineBreak(full, f.start, f.end).length
+		);
+		if (fence != null && fence.inner.trim().length === 0) {
+			return this.promptForTextToEncrypt(checking, editor, editor.offsetToPos(fence.start), editor.offsetToPos(fence.end));
+		}
+
+		const lineStart = full.lastIndexOf('\n', offset - 1) + 1;
+		const line = full.slice(offset === 0 ? 0 : lineStart).split('\n')[0];
+		const inMarker = [...line.matchAll(/(?:%%)?🔐.*?🔐(?:%%)?/gu)].some(marker => {
+			const start = lineStart + marker.index;
+			return offset > start && offset < start + marker[0].length;
+		});
+		if (fence != null || inMarker) {
+			new Notice(fence == null || fence.inner.includes(ENCRYPTED_ICON)
+				? 'Move out of the encrypted text first.'
+				: 'Move out of the encrypt block first.');
+			return false;
+		}
+		return this.promptForTextToEncrypt(checking, editor, pos);
 	}
 
 	private processDecryptCommand(
@@ -405,27 +813,52 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			endPos = foundEndPos;
 		}
 
-		// Encrypt or Decrypt selected text
-		const selectionText = editor.getRange(startPos, endPos);
+		const innerSpan = this.getInnerDecryptSpan(editor, startPos, endPos);
+		const decryptStart = innerSpan?.start ?? startPos;
+		const decryptEnd = innerSpan?.end ?? endPos;
+		const selectionText = editor.getRange(decryptStart, decryptEnd);
 
 		return this.processSelection(
 			checking,
 			editor,
 			selectionText,
-			startPos,
-			endPos,
+			decryptStart,
+			decryptEnd,
 			EncryptOrDecryptMode.Decrypt
 		);
+	}
+
+	/** If the range wraps a fenced block, narrow to the inline cipher span for parsing and decrypt. */
+	private getInnerDecryptSpan(
+		editor: Editor,
+		rangeStart: EditorPosition,
+		rangeEnd: EditorPosition
+	): { start: EditorPosition; end: EditorPosition } | null {
+		const oA = editor.posToOffset(rangeStart);
+		const oB = editor.posToOffset(rangeEnd);
+		const midPos = editor.offsetToPos(Math.floor((oA + oB) / 2));
+		const p = this.getClosestPrefixCursorPos(editor, midPos);
+		const s = this.getClosestSuffixCursorPos(editor, midPos);
+		if (p == null || s == null) {
+			return null;
+		}
+		const oP = editor.posToOffset(p);
+		const oS = editor.posToOffset(s);
+		if (oP < oA || oS > oB) {
+			return null;
+		}
+		return { start: p, end: s };
 	}
 
 	private promptForTextToEncrypt(
 		checking: boolean,
 		editor: Editor,
-		pos: EditorPosition
+		pos: EditorPosition,
+		endPos = pos
 	) : boolean {
 
 		// show dialog with password, confirmation, hint and text
-		// insert into editor at pos
+		// insert into editor at pos, replacing anything up to endPos
 
 		const activeFile = this.plugin.app.workspace.getActiveFile();
 		if (activeFile == null){
@@ -467,17 +900,22 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 				const pw = pwModal.resultPassword ?? ''
 				const hint = pwModal.resultHint;
 				const textToEncrypt = pwModal.resultTextToEncrypt ?? '';
+				if (textToEncrypt.length === 0) {
+					new Notice('No text was entered, so nothing was encrypted.');
+					return;
+				}
 
 				const encryptable = new Encryptable();
 				encryptable.text = textToEncrypt;
 				encryptable.hint = hint;
+				encryptable.label = pwModal.resultLabel;
 
 				const encrypted = await this.encryptSelection(
 					editor,
 					encryptable,
 					pw,
 					pos,
-					pos,
+					endPos,
 					pwModal.resultShowInReadingView ?? this.featureSettings.showMarkerWhenReadingDefault
 				);
 
@@ -633,6 +1071,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 					const encryptable = new Encryptable();
 					encryptable.text = selectionText;
 					encryptable.hint = hint;
+				encryptable.label = pwModal.resultLabel;
 
 					const encrypted = await this.encryptSelection(
 						editor,
@@ -648,18 +1087,16 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 
 				} else if ( selectionAnalysis.decryptable ) {
 
-					const decryptSuccess = await this.decryptSelection(
+					await this.decryptSelection(
 						editor,
 						selectionAnalysis.decryptable,
 						pw,
 						finalSelectionStart,
 						finalSelectionEnd,
+						/*silentFailure*/ false,
+						// remember password, before the popup opens because it can be changed there
+						() => SessionPasswordService.putByPath( { password:pw, hint: hint }, activeFile.path )
 					);
-
-					// remember password?
-					if ( decryptSuccess ) {
-						SessionPasswordService.putByPath( { password:pw, hint: hint }, activeFile.path );
-					}
 				
 				}
 			});
@@ -677,7 +1114,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		finalSelectionEnd: EditorPosition,
 		showInReadingView: boolean
 	) {
-		const hintError = getInlineHintError(encryptable.hint);
+		const hintError = getInlineHintError(encryptable.hint) ?? getInlineLabelError(encryptable.label);
 		if (hintError) {
 			new Notice(hintError);
 			return false;
@@ -687,10 +1124,17 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		const encodedText = this.encodeEncryption(
 			await crypto.encryptToBase64(encryptable.text, password),
 			encryptable.hint,
-			showInReadingView
+			showInReadingView,
+			encryptable.label
+		);
+		const wrapped = this.wrapSelectionEncryptedBlock(
+			encodedText,
+			editor.getValue(),
+			editor.posToOffset(finalSelectionStart),
+			editor.posToOffset(finalSelectionEnd)
 		);
 		editor.setSelection(finalSelectionStart, finalSelectionEnd);
-		editor.replaceSelection(encodedText);
+		editor.replaceSelection(wrapped);
 		return true;
 	}
 
@@ -700,39 +1144,25 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		password: string,
 		selectionStart: EditorPosition,
 		selectionEnd: EditorPosition,
-		silentFailure = false
+		silentFailure = false,
+		onDecrypted?: () => void
 	) : Promise<boolean> {
-
-		// decrypt
 
 		const crypto = CryptoHelperFactory.BuildFromDecryptableOrThrow(decryptable);
 		const decryptedText = await crypto.decryptFromBase64(decryptable.base64CipherText, password);
 		if (decryptedText === null) {
 			if (!silentFailure) new Notice('❌ Decryption failed!');
 			return false;
-		} else {
-
-			const decryptModal = new DecryptModal(this.plugin.app, '🔓', decryptedText );
-			decryptModal.onClose = () => this.runModalAction(async () => {
-				editor.focus();
-				if (decryptModal.decryptInPlace) {
-					editor.setSelection(selectionStart, selectionEnd);
-					editor.replaceSelection(decryptModal.text);
-				} else if (decryptModal.save) {
-					await this.encryptSelection(
-						editor,
-						{ text: decryptModal.text, hint: decryptable.hint },
-						password,
-						selectionStart,
-						selectionEnd,
-						decryptable.showInReadingView
-					);
-				}
-			});
-			decryptModal.open();
-
 		}
-		return true;
+		onDecrypted?.();
+		return await this.openDecryptModalForInPlaceEditor(
+			editor,
+			decryptable,
+			password,
+			selectionStart,
+			selectionEnd,
+			decryptedText
+		);
 	}
 
 	private runModalAction(action: () => Promise<void>): void {
@@ -742,7 +1172,7 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 		});
 	}
 
-	private encodeEncryption( encryptedText: string, hint: string = '', showInReadingView: boolean ): string {
+	private encodeEncryption( encryptedText: string, hint: string = '', showInReadingView: boolean, label: string = '' ): string {
 		if (
 			!_PREFIXES.some( (prefix) => encryptedText.includes(prefix) )
 			&& !_SUFFIXES.some( (suffix) => encryptedText.includes(suffix) )
@@ -750,10 +1180,9 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 			const prefix = showInReadingView ? _PREFIX_ENCODE_DEFAULT_VISIBLE : _PREFIX_ENCODE_DEFAULT;
 			const suffix = showInReadingView ? _SUFFIX_NO_COMMENT : _SUFFIX_WITH_COMMENT;
 
-			if ( hint.length > 0 ){
-				return prefix.concat(_HINT, hint, _HINT, encryptedText, suffix);
-			}
-			return prefix.concat(encryptedText, suffix);
+			const labelPart = label.length > 0 ? _LABEL + label + _LABEL : '';
+			const hintPart = hint.length > 0 ? _HINT + hint + _HINT : '';
+			return prefix.concat(labelPart, hintPart, encryptedText, suffix);
 		}
 		return encryptedText;
 	}
@@ -762,4 +1191,5 @@ export default class FeatureInplaceEncrypt implements IMeldEncryptPluginFeature{
 class Encryptable{
 	text:string;
 	hint:string;
+	label?:string;
 }

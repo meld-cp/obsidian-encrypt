@@ -25,6 +25,14 @@ describe('rebuilt offline decrypt tool', () => {
 		expect(await tool.decrypt(whole, 'wrong password')).toBeNull();
 	});
 
+	it('should decrypt labeled text and a whole pasted encrypt block', async () => {
+		const tool = offlineTool();
+		const marked = `🔐γ 🏷️My bank🏷️💡hint💡${await CryptoHelperFactory.BuildDefault().encryptToBase64('secret', 'pw')} 🔐`;
+		for (const content of [marked, `\`\`\`encrypt\n${marked}\n\`\`\``, `\n~~~~encrypt\n${marked}\n~~~~\n`]) {
+			expect(await tool.decrypt(content, 'pw')).toBe('secret');
+		}
+	});
+
 	it('should reject malformed marked/whole-note v3 without deriving keys', async () => {
 		const tool = offlineTool();
 		const derive = vi.spyOn(crypto.subtle, 'deriveKey');

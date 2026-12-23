@@ -1,5 +1,14 @@
 
 export const ENCRYPTED_ICON = '🔐';
+
+/** Fenced block id for ```encrypt … ``` (plaintext → Encrypt UI, ciphertext → Decrypt UI). */
+export const MELD_ENCRYPT_FENCE_LANG = 'encrypt';
+
+/** Older vaults; still registered so existing notes keep working. */
+export const MELD_ENCRYPT_FENCE_LANG_LEGACY = 'meld-encrypted';
+
+export const MELD_ENCRYPT_BLOCK_HEADER = 'ENCRYPTED DATA:';
+
 export const _PREFIX_C = '%%🔐γ ';
 export const _PREFIX_C_VISIBLE = '🔐γ ';
 export const _PREFIX_B = '%%🔐β ';
@@ -35,3 +44,8 @@ export const _SUFFIXES = [
 ]
 
 export const _HINT = '💡';
+
+/** Optional readable description of the encrypted text, stored before the hint. */
+/** Shown under the label field. */
+export const LABEL_DESCRIPTION = 'Useful for hinting what the text is of or for. (Not encrypted)';
+export const _LABEL = '🏷️';
